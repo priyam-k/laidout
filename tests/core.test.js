@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse, print, renameIdent } from '../src/expr.js';
 import { simplify, splitBase } from '../src/simplify.js';
-import { pasteShapes, reorder, moveLayer, Engine, setAxisMode, setAnchor, adjustExpr, deleteShapes, deleteVar, renameEntity, createShape, addChild, newDoc, addVar } from '../src/model.js';
+import { isFree, setFree, migrate, pasteShapes, reorder, moveLayer, Engine, setAxisMode, setAnchor, adjustExpr, deleteShapes, deleteVar, renameEntity, createShape, addChild, newDoc, addVar } from '../src/model.js';
 import { generate } from '../src/codegen.js';
 import { demoDoc } from '../src/examples.js';
 
@@ -78,10 +78,21 @@ test('mode switch keeps geometry', () => {
 test('setAnchor switches mode as needed', () => {
   const doc = demoDoc();
   const h = doc.shapes.find((s) => s.name === 'header');
-  setAnchor(doc, h, 'x1', 'screen.x1 - 4', 'size');
-  assert.deepEqual(h.x, { x1: 'screen.x1 - 4', w: 'content.w' });
-  setAnchor(doc, h, 'x0', '10', 'opposite');
-  assert.deepEqual(h.x, { x0: '10', x1: 'screen.x1 - 4' });
+  // both values fixed: nothing can give, so a third is refused
+  assert.equal(setAnchor(doc, h, 'x1', 'screen.x1 - 4'), false);
+  assert.deepEqual(h.x, { x0: 'content.x0', w: 'content.w' });
+  // one fixed, one free: the free one is the one replaced, whatever `keep` says
+  const a = createShape(doc, 'rect', { x0: 10, y0: 10, x1: 110, y1: 60, name: 'a' });
+  assert.deepEqual(a.free, { x0: true, w: true, y0: true, h: true });
+  setAnchor(doc, a, 'x0', 'screen.x0 + pad');
+  assert.deepEqual(a.x, { x0: 'screen.x0 + pad', w: '100' });
+  assert.equal(setAnchor(doc, a, 'x1', 'screen.x1 - pad', 'size'), true);
+  assert.deepEqual(a.x, { x0: 'screen.x0 + pad', x1: 'screen.x1 - pad' });
+  assert.equal(a.free.w, undefined);
+  // both free: `keep` decides, and what is kept stays free
+  setAnchor(doc, a, 'y1', 'screen.y1', 'size');
+  assert.deepEqual(a.y, { y1: 'screen.y1', h: '50' });
+  assert.equal(isFree(a, 'h'), true);
   const side = doc.shapes.find((s) => s.name === 'sidebar');
   assert.equal(setAnchor(doc, side, 'x0', '5'), false);
   assert.equal(setAnchor(doc, side, 'w', '80'), true);
@@ -290,4 +301,27 @@ test('paste: copies refer to each other, not to the originals', () => {
   assert.equal(body.x.x0, 'content.x0'); // outside references are kept
   assert.equal(card.y.y0, '166'); // free numbers are offset
   assert.equal(e.errors.size, 0);
+});
+
+test('free values give way to constraints; fixed ones hold', () => {
+  const doc = newDoc();
+  addVar(doc, 'gap', '10');
+  const a = createShape(doc, 'rect', { x0: 0, y0: 0, x1: 100, y1: 50, name: 'a' });
+  const c = createShape(doc, 'rect', { x0: 400, y0: 0, x1: 500, y1: 50, name: 'c' });
+  const b = createShape(doc, 'rect', { x0: 150, y0: 0, x1: 220, y1: 50, name: 'b' });
+  createShape(doc, 'eq', { lhs: 'b.x0', rhs: 'a.x1 + gap' });
+  createShape(doc, 'eq', { lhs: 'b.x1', rhs: 'c.x0 - gap' });
+  let e = new Engine(doc);
+  // b was drawn 70 wide, but that width is free: it stretches to fit
+  assert.deepEqual([e.num(b, 'x0'), e.num(b, 'x1')], [110, 390]);
+  assert.deepEqual([e.num(a, 'x1'), e.num(c, 'x0')], [100, 400]);
+  // fix b's width: now a free neighbour has to move instead
+  setFree(b, 'w', false);
+  e = new Engine(doc);
+  assert.equal(e.num(b, 'w'), 70);
+  assert.equal(e.num(b, 'x0'), 110);
+  assert.equal(e.num(c, 'x0'), 190);
+  // old files: plain numbers become free
+  const old = { version: 1, vars: [], shapes: [{ id: 'q', type: 'rect', name: 'q', x: { x0: '5', w: 'W' }, y: { y0: '5', h: '9' } }] };
+  assert.deepEqual(migrate(old).shapes[0].free, { x0: true, y0: true, h: true });
 });

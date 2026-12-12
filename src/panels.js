@@ -8,7 +8,7 @@ import { S, on, emit, checkpoint, dropCheckpoint, undo, redo, canUndo, canRedo, 
 import {
   isGuide, hasBox, TYPE_LABEL, MODES, AXES, anchorList, frWeight, isNumeric,
   addVar, deleteVar, renameEntity, validateName, setAxisMode, setCircleMode, addChild, releaseChild,
-  wrapInStack, newDoc, createShape, moveLayer,
+  wrapInStack, newDoc, createShape, moveLayer, isFree, setFree, pinSrc,
 } from './model.js';
 import { BUILTINS, fmtNum, isIdent } from './expr.js';
 import { generate, isExported } from './codegen.js';
@@ -152,6 +152,38 @@ function exprField(B, { get, set, key, allowFr = false, params = () => [], cls =
 }
 
 const row = (label, ...kids) => h('div', { class: 'row' }, h('label', { class: 'row-label' }, label), ...kids);
+
+// The free/fixed switch next to a pinned value. Free: the value is only where
+// the shape happens to be, so dragging and constraints may change it. Fixed:
+// it stays as typed. Typing a value fixes it; fixing keeps the current number.
+function pinToggle(B, id, k) {
+  const b = h('button', { class: 'pin', type: 'button' });
+  b.addEventListener('click', () => {
+    const s = shapeOf(id);
+    if (!s) return;
+    checkpoint();
+    if (isFree(s, k)) setFree(s, k, false);
+    else {
+      if (!isNumeric(pinSrc(s, k))) {
+        const v = fmtNum(S.engine.num(s, k === 'pos' ? (s.type === 'vguide' ? 'x' : 'y') : k), 2);
+        if (k === 'pos') s.pos = v; else if (k === 'r') s.r = v; else (k in s.x ? s.x : s.y)[k] = v;
+      }
+      setFree(s, k, true);
+    }
+    emit('doc');
+  });
+  B.push(() => {
+    const s = shapeOf(id);
+    if (!s) return;
+    const free = isFree(s, k);
+    const over = S.engine.solution().overridden.has(`${id}:${k}`);
+    b.classList.toggle('free', free);
+    b.classList.toggle('over', over);
+    b.title = over ? 'Decided by a constraint' : free ? 'Free: follows dragging and gives way to constraints. Click to fix it at this value' : isNumeric(pinSrc(s, k)) ? 'Fixed. Click to free it' : 'Fixed by a formula. Click to free it (keeps the current number)';
+  });
+  return b;
+}
+const fix = (id, k) => { const s = shapeOf(id); if (s) setFree(s, k, false); };
 
 function valueTag(B, get) {
   const el = h('span', { class: 'val' });
@@ -380,8 +412,8 @@ function axisSection(B, id, axis) {
   });
   const fields = Object.keys(s[axis]).map((k) => {
     const r = row(k,
-      exprField(B, { key: `${id}:${k}`, get: () => shapeOf(id)?.[axis][k], set: (v) => { shapeOf(id)[axis][k] = v; } }),
-      valueTag(B, () => nice(S.engine.num(shapeOf(id), k))));
+      exprField(B, { key: `${id}:${k}`, get: () => shapeOf(id)?.[axis][k], set: (v) => { shapeOf(id)[axis][k] = v; fix(id, k); } }),
+      valueTag(B, () => nice(S.engine.num(shapeOf(id), k))), pinToggle(B, id, k));
     B.push(() => {
       const over = S.engine.solution().overridden.has(`${id}:${k}`);
       r.classList.toggle('over', over);
@@ -402,12 +434,12 @@ function circleSection(B, id) {
     return [
       h('div', { class: 'sect-head' }, h('h3', {}, axis === 'x' ? 'Horizontal' : 'Vertical'),
         seg(B, [[A.center, 'center'], [A.start, axis === 'x' ? 'left' : 'top'], [A.end, axis === 'x' ? 'right' : 'bottom']], () => Object.keys(shapeOf(id)[axis])[0], (v) => mutate(id, (sh) => setCircleMode(S.doc, sh, axis, v)))),
-      row(k, exprField(B, { key: `${id}:${k}`, get: () => shapeOf(id)?.[axis][k], set: (v) => { shapeOf(id)[axis][k] = v; } }), valueTag(B, () => nice(S.engine.num(shapeOf(id), k)))),
+      row(k, exprField(B, { key: `${id}:${k}`, get: () => shapeOf(id)?.[axis][k], set: (v) => { shapeOf(id)[axis][k] = v; fix(id, k); } }), valueTag(B, () => nice(S.engine.num(shapeOf(id), k))), pinToggle(B, id, k)),
     ];
   };
   return h('section', { class: 'sect' }, ...pos('x'), ...pos('y'),
     h('div', { class: 'sect-head' }, h('h3', {}, 'Size')),
-    row('r', exprField(B, { key: `${id}:r`, get: () => shapeOf(id)?.r, set: (v) => { shapeOf(id).r = v; } }), valueTag(B, () => nice(S.engine.num(shapeOf(id), 'r')))));
+    row('r', exprField(B, { key: `${id}:r`, get: () => shapeOf(id)?.r, set: (v) => { shapeOf(id).r = v; fix(id, 'r'); } }), valueTag(B, () => nice(S.engine.num(shapeOf(id), 'r'))), pinToggle(B, id, 'r')));
 }
 
 function childSection(B, id) {
@@ -520,7 +552,7 @@ function buildInspector(B) {
   if (s.type === 'dim') out.push(dimSection(B, id));
   else if (isGuide(s)) {
     out.push(h('section', { class: 'sect' }, h('div', { class: 'sect-head' }, h('h3', {}, TYPE_LABEL[s.type])),
-      row(s.type === 'vguide' ? 'x' : 'y', exprField(B, { key: `${id}:pos`, get: () => shapeOf(id)?.pos, set: (v) => { shapeOf(id).pos = v; } }), valueTag(B, () => nice(S.engine.num(shapeOf(id), s.type === 'vguide' ? 'x' : 'y'))))));
+      row(s.type === 'vguide' ? 'x' : 'y', exprField(B, { key: `${id}:pos`, get: () => shapeOf(id)?.pos, set: (v) => { shapeOf(id).pos = v; fix(id, 'pos'); } }), valueTag(B, () => nice(S.engine.num(shapeOf(id), s.type === 'vguide' ? 'x' : 'y'))), pinToggle(B, id, 'pos'))));
   } else if (s.type === 'circle') out.push(circleSection(B, id));
   else if (s.parent) out.push(childSection(B, id));
   else out.push(axisSection(B, id, 'x'), axisSection(B, id, 'y'));

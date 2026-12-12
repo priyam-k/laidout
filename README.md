@@ -58,6 +58,25 @@ Shift for all the way), lock an object in place (`L`) so it cannot be dragged
 or picked on the canvas, or hide it. Cmd/Ctrl-click on the canvas selects what
 is underneath the current selection.
 
+### Free and fixed
+
+Every value that places a shape is either free or fixed, as in a CAD sketcher.
+
+- **Free** is where a shape happens to be after drawing or dragging it. Free
+  values follow the mouse and are the first to give way: add a dimension or a
+  constraint and the free value is what changes.
+- **Fixed** is anything you typed, dimensioned or attached, and every formula.
+  A fixed value changes only when you edit it.
+
+On the canvas, fixed values of the selected shape are solid pink labels and
+free ones are grey and dashed; a small arrow mark under a shape shows the
+directions it can still move. In the inspector each value has a dot: filled is
+fixed, dashed is free; click it to switch. Alt-drag frees a shape's position.
+
+A box needs two values per direction. Fix a third (say the right edge of a box
+whose left edge is fixed and whose width is free) and it replaces the free
+one, so the box resizes. If both are already fixed the change is refused.
+
 ### Editing
 
 Cmd/Ctrl+C, X, V and D copy, cut, paste and duplicate; copies of things that
@@ -67,8 +86,8 @@ it). Cmd/Ctrl+Z undoes.
 
 When you type a value into a dimension, the end that moves is the one that is
 free: an end already positioned by this dimension, else one placed by plain
-numbers. An end held by other formulas is changed only if nothing else can
-move, and a locked end never is.
+numbers. A fixed end is not changed to make room, and a locked end never
+moves.
 
 ### Formulas
 

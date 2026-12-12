@@ -521,7 +521,7 @@ export function validateName(doc, name, except) {
 }
 
 export function newDoc() {
-  return { version: 1, vars: [], shapes: [] };
+  return { version: 2, vars: [], shapes: [] };
 }
 
 export function addVar(doc, name = 'v', expr = '10') {
@@ -549,6 +549,7 @@ export function createShape(doc, type, g = {}) {
   if (type === 'grid') Object.assign(s, { cols: '3', rows: '2', gapX: '8', gapY: '8', padX: '0', padY: '0' });
   if (type === 'dim') Object.assign(s, { a: g.a, b: g.b, axis: g.axis, offset: g.offset ?? -24 });
   if (type === 'eq') Object.assign(s, { lhs: g.lhs, rhs: g.rhs });
+  freeAll(s);
   doc.shapes.push(s);
   return s;
 }
@@ -623,19 +624,69 @@ export function deleteVar(doc, v) {
 
 const toSrc = (ast) => print(simplify(ast));
 
+// ---- free and fixed ---------------------------------------------------------
+//
+// A pinned value is either *free* (a plain number that is simply where the
+// shape was drawn or dragged to) or *fixed* (typed, dimensioned, attached or
+// a formula). Free values follow the mouse and give way to constraints; fixed
+// ones only change when the user edits them.
+
+export const pinKeys = (s) => {
+  if (isGuide(s)) return ['pos'];
+  if (s.parent || !hasBox(s)) return [];
+  const keys = [...Object.keys(s.x), ...Object.keys(s.y)];
+  return s.type === 'circle' ? [...keys, 'r'] : keys;
+};
+export const pinSrc = (s, k) => (k === 'pos' ? s.pos : k === 'r' ? s.r : k in s.x ? s.x[k] : s.y[k]);
+export const isFree = (s, k) => !!s.free?.[k] && isNumeric(pinSrc(s, k));
+export function setFree(s, k, on) {
+  if (on) { if (!s.free) s.free = {}; s.free[k] = true; } else if (s.free) delete s.free[k];
+}
+export function freeAll(s) {
+  delete s.free;
+  for (const k of pinKeys(s)) if (isNumeric(pinSrc(s, k))) setFree(s, k, true);
+}
+// Drop stale flags (a pin that no longer exists, or that now holds a formula).
+export function tidyFree(doc) {
+  for (const s of doc.shapes) {
+    if (!s.free) continue;
+    const keys = new Set(pinKeys(s));
+    for (const k in s.free) if (!keys.has(k) || !isNumeric(pinSrc(s, k))) delete s.free[k];
+    if (!Object.keys(s.free).length) delete s.free;
+  }
+}
+// Older files had no free/fixed distinction: treat their plain numbers as free.
+export function migrate(doc) {
+  if ((doc.version || 1) < 2) { for (const s of doc.shapes) freeAll(s); doc.version = 2; }
+  return doc;
+}
+
 // Switch which two anchors pin an axis, rewriting expressions so nothing moves.
+// A free value that is replaced leaves a free value behind.
 export function setAxisMode(doc, shape, axis, keys) {
   const eng = new Engine(doc);
   const slots = eng.slots(shape, axis);
+  const old = shape[axis];
+  const lostFree = Object.keys(old).some((k) => !keys.includes(k) && isFree(shape, k));
   const next = {};
-  for (const k of keys) next[k] = shape[axis][k] ?? toSrc(deriveRole(slots, ROLE[k].role));
+  const nowFree = [];
+  for (const k of keys) {
+    if (k in old) { next[k] = old[k]; if (isFree(shape, k)) nowFree.push(k); continue; }
+    if (lostFree) { next[k] = fmtNum(eng.num(shape, k), 2); nowFree.push(k); } else next[k] = toSrc(deriveRole(slots, ROLE[k].role));
+  }
+  for (const k in old) setFree(shape, k, false);
   shape[axis] = next;
+  for (const k of nowFree) setFree(shape, k, true);
 }
 
 export function setCircleMode(doc, shape, axis, key) {
   const eng = new Engine(doc);
-  if (key in shape[axis]) return;
-  shape[axis] = { [key]: toSrc(deriveRole(eng.slots(shape, axis), ROLE[key].role)) };
+  const [old] = Object.keys(shape[axis]);
+  if (key === old) return;
+  const wasFree = isFree(shape, old);
+  setFree(shape, old, false);
+  shape[axis] = { [key]: wasFree ? fmtNum(eng.num(shape, key), 2) : toSrc(deriveRole(eng.slots(shape, axis), ROLE[key].role)) };
+  setFree(shape, key, wasFree);
 }
 
 // Is this anchor something the user can pin directly?
@@ -654,16 +705,25 @@ export function canSet(doc, shape, anchor) {
   return true;
 }
 
-// Pin `shape.anchor` to an expression. If that anchor is not one of the two
-// currently pinning its axis, the axis switches mode; `keep` says which other
-// quantity must stay put ('size' when moving, 'opposite' when resizing).
+// Fix `shape.anchor` to an expression. If that anchor is not one of the two
+// values currently pinning its axis, it takes the place of a *free* one: when
+// only one is free that one goes (so a box whose left edge is fixed resizes
+// when its right edge gets fixed); when both are free, `keep` says what should
+// stay as it is ('size' when moving, 'opposite' when resizing). If the axis is
+// already fully fixed there is nothing to give up and the call is refused.
 export function setAnchor(doc, shape, anchor, src, keep = 'size') {
   if (!canSet(doc, shape, anchor)) return false;
-  if (isGuide(shape)) { shape.pos = src; return true; }
+  if (isGuide(shape)) { shape.pos = src; setFree(shape, 'pos', false); return true; }
   if (shape.type === 'circle') {
-    if (anchor === 'r') { shape.r = src; return true; }
     const r = ROLE[anchor];
-    if (anchor === 'd' || r.role === 'size') { shape.r = toSrc(div(parse(src), num(2))); return true; }
+    if (anchor === 'r' || anchor === 'd' || r.role === 'size') {
+      shape.r = anchor === 'r' ? src : toSrc(div(parse(src), num(2)));
+      setFree(shape, 'r', false);
+      return true;
+    }
+    const [old] = Object.keys(shape[r.axis]);
+    if (old !== anchor && !isFree(shape, old)) return false;
+    setFree(shape, old, false);
     shape[r.axis] = { [anchor]: src };
     return true;
   }
@@ -674,15 +734,25 @@ export function setAnchor(doc, shape, anchor, src, keep = 'size') {
     return true;
   }
   const cur = shape[axis];
-  if (anchor in cur) { cur[anchor] = src; return true; }
+  if (anchor in cur) { cur[anchor] = src; setFree(shape, anchor, false); return true; }
   const A = AXES[axis];
-  let keepRole;
-  if (role === 'size') keepRole = A.start in cur ? 'start' : A.center in cur ? 'center' : 'end';
-  else if (keep === 'opposite' && role !== 'center') keepRole = role === 'start' ? 'end' : 'start';
-  else keepRole = 'size';
-  const keepKey = A[keepRole];
-  const kept = cur[keepKey] ?? toSrc(deriveRole(new Engine(doc).slots(shape, axis), keepRole));
-  shape[axis] = role === 'size' || role === 'end' ? { [keepKey]: kept, [anchor]: src } : { [anchor]: src, [keepKey]: kept };
+  const keys = Object.keys(cur);
+  const free = keys.filter((k) => isFree(shape, k));
+  if (!free.length) return false;
+  let keepKey, kept, keptFree = false;
+  if (free.length === 1) {
+    keepKey = keys.find((k) => k !== free[0]);
+    kept = cur[keepKey];
+  } else {
+    const want = role === 'size' ? (A.start in cur ? 'start' : A.center in cur ? 'center' : 'end')
+      : keep === 'opposite' && role !== 'center' ? (role === 'start' ? 'end' : 'start') : 'size';
+    keepKey = A[want];
+    kept = cur[keepKey] ?? fmtNum(new Engine(doc).num(shape, keepKey), 2);
+    keptFree = true;
+  }
+  for (const k of keys) setFree(shape, k, false);
+  shape[axis] = keepKey === A.size || anchor === A.start ? { [anchor]: src, [keepKey]: kept } : { [keepKey]: kept, [anchor]: src };
+  if (keptFree) setFree(shape, keepKey, true);
   return true;
 }
 
@@ -789,6 +859,7 @@ export function wrapInStack(doc, ids, dir) {
   doc.shapes.splice(Math.min(...items.map((x) => doc.shapes.indexOf(x.s))), 0, st);
   for (const { s, b } of items) {
     s.parent = st.id;
+    delete s.free;
     s.basis = '1fr';
     s.cross = fmtNum(Math.round(dir === 'col' ? b.x1 - b.x0 : b.y1 - b.y0));
     st.children.push(s.id);
@@ -806,6 +877,7 @@ export function releaseChild(doc, child) {
     child.x = { x0: r1(b.x0), w: r1(b.x1 - b.x0) };
     child.y = { y0: r1(b.y0), h: r1(b.y1 - b.y0) };
   }
+  freeAll(child);
 }
 
 // ---- layers -----------------------------------------------------------------

@@ -1,6 +1,6 @@
 // App state, history and persistence.
 
-import { Engine } from './model.js';
+import { Engine, tidyFree, migrate } from './model.js';
 import { DEFAULTS } from './codegen.js';
 import { demoDoc } from './examples.js';
 
@@ -14,7 +14,7 @@ const load = (key) => {
 const ui = load(UI_KEY) || {};
 
 export const S = {
-  doc: load(DOC_KEY) || demoDoc(),
+  doc: migrate(load(DOC_KEY) || demoDoc()),
   engine: null,
   sel: new Set(),
   tool: 'select',
@@ -31,6 +31,7 @@ export const on = (f) => subs.add(f);
 // kinds: 'doc' (document changed), 'sel', 'tool', 'view', 'ui'
 export function emit(kind = 'doc') {
   if (kind === 'doc') {
+    tidyFree(S.doc);
     S.engine = new Engine(S.doc);
     for (const id of [...S.sel]) if (!S.engine.byId.has(id)) S.sel.delete(id);
     try { localStorage.setItem(DOC_KEY, JSON.stringify(S.doc)); } catch { /* storage full or blocked */ }
@@ -74,7 +75,7 @@ export const canRedo = () => redoStack.length > 0;
 
 export function replaceDoc(doc) {
   checkpoint();
-  S.doc = doc;
+  S.doc = migrate(doc);
   S.sel.clear();
   emit('doc');
 }

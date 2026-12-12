@@ -8,14 +8,13 @@
 // each unknown ends up as a formula over variables and the remaining shapes.
 //
 // There are usually more equations than unknowns, so they are taken in order
-// of how much the user meant them: constraints first, then locked shapes, then pins that are
-// formulas, then pins that are plain numbers (which is just where the shape
-// happened to be). An equation that contradicts the ones before it is
+// of how much the user meant them: constraints first, then locked shapes, then fixed values (see
+// model.js), then free ones, which are just where a shape happens to be. An equation that contradicts the ones before it is
 // dropped: a pin is reported as overridden, a constraint as conflicting.
 
 import { transform, walk, num, add, sub, mul, div, neg, sym } from './expr.js';
 import { simplify, linearize } from './simplify.js';
-import { roleOf, canonAnchor, isBox, isGuide, isNumeric } from './model.js';
+import { roleOf, canonAnchor, isBox, isGuide, isFree } from './model.js';
 
 const U = (key) => sym('§' + key);
 const isUnknown = (name) => name[0] === '§';
@@ -96,7 +95,7 @@ export function solveConstraints(engine) {
       const t = targets.get(unit);
       pins.push({
         src: { pin: `${s.id}:${key}` }, lhs: expandAnchor(s, anchor), rhs, expanded: true,
-        rank: [s.locked ? 0 : 1, isNumeric(src) ? 1 : 0, t ? 1 : 0, t?.has(kind) ? 1 : 0, kind === 'size' ? 0 : 1, index],
+        rank: [s.locked ? 0 : 1, isFree(s, key) ? 1 : 0, t ? 1 : 0, t?.has(kind) ? 1 : 0, kind === 'size' ? 0 : 1, index],
       });
     };
     if (out.units.has(`${s.id}:p`)) { unknowns.push(`§${s.id}:p`); pin(`${s.id}:p`, 'pos', s.type === 'vguide' ? 'x' : 'y', s.pos); }

@@ -283,3 +283,15 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width
   .tip:not([hidden]), .menu { animation: pop .09s ease-out; }
   @keyframes pop { from { opacity: 0; transform: translateY(2px); } }
 }
+
+/* free and fixed */
+.pill.ann.free rect { fill: var(--panel); stroke: var(--faint); stroke-dasharray: 3 2; }
+.pill.ann.free text { fill: var(--muted) !important; }
+.dim.ann.free { --col: var(--faint); }
+.free-mark rect { fill: var(--panel); stroke: var(--line); }
+.free-mark text { fill: var(--muted) !important; font: 11px var(--sans) !important; }
+.pin { flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 5px; background: transparent; cursor: pointer; position: relative; }
+.pin::before { content: ""; position: absolute; inset: 5px; border-radius: 50%; background: var(--dim); }
+.pin.free::before { background: transparent; border: 1.5px dashed var(--faint); inset: 4px; }
+.pin.over::before { background: transparent; border: 1.5px solid var(--dim); inset: 4px; }
+.pin:hover { background: var(--panel-2); }

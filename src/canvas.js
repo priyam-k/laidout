@@ -3,7 +3,7 @@
 import { S, emit, checkpoint, dropCheckpoint, undo, redo, select, setTool } from './store.js';
 import {
   Engine, isBox, isGuide, hasBox, roleOf, AXES, createShape, addChild, setAnchor, canSet,
-  adjustExpr, deleteShapes, duplicateShapes, frWeight, isNumeric, canonAnchor, isHidden, isLocked, reorder, pasteShapes,
+  adjustExpr, deleteShapes, duplicateShapes, frWeight, isNumeric, canonAnchor, isHidden, isLocked, reorder, pasteShapes, isFree, setFree, freeAll,
 } from './model.js';
 import { openMenu, showTip, hideTip, MOD } from './ui.js';
 import { parse, print, fmtNum, neg, walk } from './expr.js';
@@ -188,6 +188,7 @@ function annotations(s) {
   const over = (k) => E.solution().overridden.has(`${s.id}:${k}`);
   const posAnn = (axis, anchor, src, at, perp) => {
     if (over(anchor) || (isGuide(s) && over('pos'))) return;
+    if (isFree(s, isGuide(s) ? 'pos' : anchor)) return; // free: nothing holds it there
     let ast;
     try { ast = parse(src); } catch { return; }
     const sb = splitBase(ast, (n) => {
@@ -246,13 +247,13 @@ function annotations(s) {
     const sizeSrc = over(A.size) ? null : pinned[A.size];
     const sizeText = sizeSrc ?? nice(hi - lo);
     const lw = sizeText.length * CH + 12;
-    out.push({ axis, a: lo, b: hi, perp: otherHi + (axis === 'x' ? 18 : 14 + lw / 2) / z, text: sizeText, value: sizeText, size: true, derived: sizeSrc == null, set: (v) => setAnchor(S.doc, shapeOf(s.id), A.size, v) });
+    out.push({ axis, a: lo, b: hi, perp: otherHi + (axis === 'x' ? 18 : 14 + lw / 2) / z, text: sizeText, value: sizeText, size: true, derived: sizeSrc == null, free: sizeSrc != null && isFree(s, A.size), set: (v) => setAnchor(S.doc, shapeOf(s.id), A.size, v) });
     const pos = Object.keys(pinned).filter((k) => roleOf(k).role !== 'size');
     pos.forEach((k, i) => posAnn(axis, k, pinned[k], E.num(s, k), mid + ((i - (pos.length - 1) / 2) * 20) / z));
   }
   if (s.type === 'circle') {
     const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
-    out.push({ axis: 'x', a: cx, b: b.x1, perp: cy, text: `r ${over('r') ? nice((b.x1 - b.x0) / 2) : s.r}`, value: s.r, derived: over('r'), size: true, radius: true, set: (v) => setAnchor(S.doc, shapeOf(s.id), 'r', v) });
+    out.push({ axis: 'x', a: cx, b: b.x1, perp: cy, text: `r ${over('r') ? nice((b.x1 - b.x0) / 2) : s.r}`, value: s.r, derived: over('r'), free: !over('r') && isFree(s, 'r'), size: true, radius: true, set: (v) => setAnchor(S.doc, shapeOf(s.id), 'r', v) });
   }
   return out;
 }
@@ -289,17 +290,21 @@ export function draw() {
       const on = sel.has(s.id) ? ' on' : '';
       if (s.type === 'vguide') {
         const x = Math.round(X(v)) + 0.5;
-        P.push(line(x, 0, x, H, 'guide' + on), `<g class="guide-tag${on}"><rect x="${x + 4}" y="72" width="${s.name.length * CH + 10}" height="16" rx="4"/>${text(x + 9, 84, s.name, '')}</g>`);
+        const tag = s.name + (freeMark(s) ? ' ' + freeMark(s) : '');
+        P.push(line(x, 0, x, H, 'guide' + on), `<g class="guide-tag${on}"><rect x="${x + 4}" y="72" width="${tag.length * CH + 10}" height="16" rx="4"/>${text(x + 9, 84, tag, '')}</g>`);
       } else {
         const y = Math.round(Y(v)) + 0.5;
         const lx = W > 900 ? 300 : 12;
-        P.push(line(0, y, W, y, 'guide' + on), `<g class="guide-tag${on}"><rect x="${lx}" y="${y - 20}" width="${s.name.length * CH + 10}" height="16" rx="4"/>${text(lx + 5, y - 8, s.name, '')}</g>`);
+        const tag = s.name + (freeMark(s) ? ' ' + freeMark(s) : '');
+        P.push(line(0, y, W, y, 'guide' + on), `<g class="guide-tag${on}"><rect x="${lx}" y="${y - 20}" width="${tag.length * CH + 10}" height="16" rx="4"/>${text(lx + 5, y - 8, tag, '')}</g>`);
       }
       continue;
     }
     const b = E.box(s);
     if (!b) continue;
     const w = (b.x1 - b.x0) * z, h = (b.y1 - b.y0) * z;
+    const fm = freeMark(s);
+    if (fm) P.push(`<g class="free-mark"><rect x="${X(b.x1) - fm.length * 11 - 7}" y="${Y(b.y1) + 4}" width="${fm.length * 11 + 7}" height="15" rx="4"/>${text(X(b.x1) - 3, Y(b.y1) + 15.500, fm, '', 'end')}</g>`);
     const hov = hoverId === s.id && !sel.has(s.id) ? ' hover' : '';
     if (s.type === 'circle') {
       P.push(`<ellipse cx="${X((b.x0 + b.x1) / 2)}" cy="${Y((b.y0 + b.y1) / 2)}" rx="${w / 2}" ry="${h / 2}" class="sh fill c-${s.color || 'slate'}${hov}"/>`);
@@ -377,7 +382,7 @@ export function draw() {
         P.push(`<circle cx="${px}" cy="${py}" r="3.5" class="link-dot"><title>${esc(a.text)}</title></circle>`);
         continue;
       }
-      P.push(dimLine(a.axis, a.a, a.b, a.perp, a.text, 'ann' + (a.derived ? ' derived' : ''), null, { kind: 'ann', ann: a }));
+      P.push(dimLine(a.axis, a.a, a.b, a.perp, a.text, 'ann' + (a.derived ? ' derived' : '') + (a.free ? ' free' : ''), null, { kind: 'ann', ann: a }));
     }
     if (!isLocked(S.doc, s)) for (const hnd of handles(s)) P.push(`<rect x="${hnd.x - 4}" y="${hnd.y - 4}" width="8" height="8" rx="2" class="handle"/>`);
   }
@@ -593,7 +598,7 @@ function adjustAxis(s, base, axis, mode, d) {
   if (isGuide(s)) {
     if ((s.type === 'vguide') !== (axis === 'x') || mode !== 'move') return false;
     const v = adjustExpr(base.pos, d);
-    if (v == null || S.engine.solution().overridden.has(`${s.id}:pos`)) return false;
+    if (v == null || !isFree(base, 'pos') || S.engine.solution().overridden.has(`${s.id}:pos`)) return false;
     s.pos = v;
     return true;
   }
@@ -627,7 +632,7 @@ function adjustAxis(s, base, axis, mode, d) {
     else return false;
   }
   const over = S.engine.solution().overridden;
-  if (plan.some(([k]) => over.has(`${s.id}:${k}`))) return false;
+  if (plan.some(([k]) => !isFree(base, k) || over.has(`${s.id}:${k}`))) return false;
   const next = { ...pinned };
   for (const [k, delta] of plan) {
     const v = adjustExpr(pinned[k], delta);
@@ -638,22 +643,42 @@ function adjustAxis(s, base, axis, mode, d) {
   return true;
 }
 
-// Replace symbolic pins with their current numbers (Alt-drag detaches).
+// Alt-drag: free a shape's position so it can be moved. Its size keeps
+// whatever fixes it.
 function detach(s) {
   const b = S.engine.box(s);
-  if (isGuide(s)) { s.pos = nice(S.engine.num(s, s.type === 'vguide' ? 'x' : 'y')); return; }
+  if (isGuide(s)) { s.pos = nice(S.engine.num(s, s.type === 'vguide' ? 'x' : 'y')); setFree(s, 'pos', true); return; }
   if (!b || s.parent) return;
   if (s.type === 'circle') {
+    for (const k of [...Object.keys(s.x), ...Object.keys(s.y)]) setFree(s, k, false);
     s.x = { cx: nice((b.x0 + b.x1) / 2) };
     s.y = { cy: nice((b.y0 + b.y1) / 2) };
+    setFree(s, 'cx', true); setFree(s, 'cy', true);
     return;
   }
   for (const axis of ['x', 'y']) {
     const A = AXES[axis];
-    const movable = Object.keys(s[axis]).every((k) => k === A.size || adjustExpr(s[axis][k], 0) != null);
-    if (!movable) s[axis] = { [A.start]: nice(b[A.start]), [A.size]: s[axis][A.size] ?? nice(b[A.end] - b[A.start]) };
+    const pins = s[axis];
+    if (Object.keys(pins).every((k) => k === A.size || isFree(s, k))) continue;
+    const sizeFree = !(A.size in pins) || isFree(s, A.size);
+    for (const k in pins) setFree(s, k, false);
+    s[axis] = { [A.start]: nice(b[A.start]), [A.size]: pins[A.size] ?? nice(b[A.end] - b[A.start]) };
+    setFree(s, A.start, true);
+    if (sizeFree) setFree(s, A.size, true);
   }
 }
+
+// Which axes of a shape can still move or resize: it has a free value there
+// that no constraint has taken over.
+export function freeAxes(s) {
+  const over = S.engine.solution().overridden;
+  const ok = (k) => isFree(s, k) && !over.has(`${s.id}:${k}`);
+  if (isGuide(s)) return s.type === 'vguide' ? { x: ok('pos'), y: false } : { x: false, y: ok('pos') };
+  if (s.parent || !hasBox(s)) return { x: false, y: false };
+  const r = s.type === 'circle' && ok('r');
+  return { x: r || Object.keys(s.x).some(ok), y: r || Object.keys(s.y).some(ok) };
+}
+const freeMark = (s) => { const f = freeAxes(s); return f.x && f.y ? '↔↕' : f.x ? '↔' : f.y ? '↕' : ''; };
 
 // Try a change that may introduce a cycle or an error; undo it if it does.
 function tryChange(id, fn) {
@@ -710,12 +735,12 @@ function editAnnotation(h) {
   const a = h.ann;
   const id = [...S.sel][0];
   openEditor(h.rect, a.value, (v) => {
-    if (v === a.value) return null;
+    if (v === a.value && !a.free) return null; // confirming a free value fixes it
     const isFr = shapeOf(id)?.parent && frWeight(v) !== null;
     const err = isFr ? null : S.engine.check(v);
     if (err) return err;
     checkpoint();
-    if (!tryChange(id, () => a.set(v))) { dropCheckpoint(); return 'That would create a circular reference'; }
+    if (!tryChange(id, () => a.set(v))) { dropCheckpoint(); return 'Can’t set this: that direction is already fully fixed, or it would be circular'; }
     emit('doc');
     return null;
   });
@@ -745,9 +770,9 @@ export function applyDim(id, src) {
       return setAnchor(S.doc, tt, target.anchor, build(from, sign), 'size');
     });
   };
-  // Which end should move? One this dimension already drives, else one that
-  // is free (placed by plain numbers), else whatever is left. An end held by
-  // other formulas or constraints is the last resort; a locked one never moves.
+  // Which end should move? One this dimension already drives, else one with a
+  // free value, else one fixed at a plain number. An end held by another
+  // formula is never rewritten, and a locked one never moves.
   const refsOf = (src) => { const out = []; try { walk(parse(src), (n) => { if (n.t === 'ref') out.push(n.obj); }); } catch { /* invalid */ } return out; };
   const freedom = (target, other) => {
     const t = target.id && shapeOf(target.id);
@@ -755,15 +780,18 @@ export function applyDim(id, src) {
     const pins = isGuide(t) ? [['pos', t.pos]] : t.parent || !hasBox(t) ? [] : Object.entries(t[d.axis]).filter(([k]) => roleOf(k).role !== 'size');
     const otherName = other.id && shapeOf(other.id)?.name;
     if (otherName && otherName !== t.name && pins.some(([, src]) => refsOf(src).includes(otherName))) return 3;
-    if (pins.some(([k]) => E.solution().overridden.has(`${t.id}:${k}`))) return 1;
-    return pins.length && pins.every(([, src]) => isNumeric(src)) ? 2 : 1;
+    const f = freeAxes(t);
+    if (d.axis === 'x' ? f.x : f.y) return 2;
+    // nothing free: a fixed plain number may be replaced, a formula may not
+    const own = pins.find(([k]) => k === (isGuide(t) ? 'pos' : target.anchor));
+    return own && isNumeric(own[1]) ? 1 : -1;
   };
   checkpoint();
   const fwd = vb >= va ? 1 : -1;
   const order = [[d.b, d.a, fwd, freedom(d.b, d.a)], [d.a, d.b, -fwd, freedom(d.a, d.b)]].filter((o) => o[3] >= 0).sort((p, q) => q[3] - p[3]);
   if (order.some(([target, from, sign]) => attempt(target, from, sign))) { emit('doc'); return null; }
   dropCheckpoint();
-  return 'Neither end can be moved (locked, driven by a layout, or it would be circular)';
+  return 'Nothing here can give: both ends are fixed or locked. Free one of them first (Alt-drag, or the pin button next to a value)';
 }
 
 export function editDim(id) {
@@ -948,7 +976,7 @@ function onMove(ev) {
       const st = s.parent && shapeOf(s.parent);
       const axes = ['x', 'y'].filter((a) => g.locked[a] && !(isGuide(s) && (s.type === 'vguide') !== (a === 'x')));
       if (st) note = `placed by ${st.name}`;
-      else if (axes.length) note = S.engine.solution().shapes.has(s.id) ? `${axes.join(' and ')} held by a constraint` : `${axes.join(' and ')} driven by a formula · Alt-drag to detach`;
+      else if (axes.length) note = S.engine.solution().shapes.has(s.id) ? `${axes.join(' and ')} held by a constraint` : `${axes.join(' and ')} is fixed · Alt-drag to free it`;
     }
     snapViz = ['x', 'y'].filter((a) => g.snap[a] && !(g.ids.length === 1 && g.locked[a])).map((a) => ({ axis: a, v: g.snap[a].cand.v, label: S.attach && !g.snap[a].cand.origin ? `= ${g.snap[a].cand.expr}` : null }));
     emit('doc');
@@ -969,7 +997,7 @@ function onMove(ev) {
     if (s.type === 'circle') {
       const centered = s.x.cx && s.y.cy;
       const d = g.hx ? g.hx * dx : g.hy * dy;
-      const v = adjustExpr(g.base.r, Math.round(centered ? d : d / 2));
+      const v = isFree(g.base, 'r') ? adjustExpr(g.base.r, Math.round(centered ? d : d / 2)) : null;
       if (v != null && (!isNumeric(v) || parseFloat(v) >= 1)) s.r = v;
     } else {
       for (const axis of ['x', 'y']) {
@@ -1176,7 +1204,7 @@ export function copySelection() {
     if (c.parent && !picked.has(c.parent)) {
       // a cell copied without its stack becomes a free box of the same size
       delete c.parent; delete c.basis; delete c.cross;
-      if (b) { c.x = { x0: nice(b.x0), w: nice(b.x1 - b.x0) }; c.y = { y0: nice(b.y0), h: nice(b.y1 - b.y0) }; }
+      if (b) { c.x = { x0: nice(b.x0), w: nice(b.x1 - b.x0) }; c.y = { y0: nice(b.y0), h: nice(b.y1 - b.y0) }; freeAll(c); }
     }
     if (b) bb = bb ? { x0: Math.min(bb.x0, b.x0), y0: Math.min(bb.y0, b.y0) } : { x0: b.x0, y0: b.y0 };
     items.push(c);
