@@ -544,19 +544,14 @@ function buildFormulas(B) {
     const ln = e.target.closest('[data-shape]');
     if (ln && !window.getSelection().toString()) select([ln.dataset.shape]);
   });
-  const levelHint = h('p', { class: 'hint' });
-  B.push(() => {
-    levelHint.textContent = {
-      flat: 'Every formula uses input variables only.',
-      auto: 'Guides, guide boxes, frames and layouts become named intermediates where they are used.',
-      chain: 'Every reference is kept: shapes build on each other.',
-    }[S.opts.level];
-  });
   return [
     h('div', { class: 'panel-head' }, h('h2', {}, 'Formulas'), copy),
     h('div', { class: 'opts' },
-      seg(B, [['flat', 'Inputs only'], ['auto', 'Auto'], ['chain', 'Chained']], () => S.opts.level, set('level')),
-      levelHint,
+      seg(B, [
+        ['flat', 'Inputs only', 'Every formula uses input variables only'],
+        ['auto', 'Auto', 'Guides, guide boxes, frames and layouts become named intermediates where they are used'],
+        ['chain', 'Chained', 'Every reference is kept: shapes build on each other'],
+      ], () => S.opts.level, set('level')),
       h('div', { class: 'opt-grid' },
         h('label', {}, 'Boxes', selectBox(B, [['xywh', 'x, y, w, h'], ['xyxy', 'x0, y0, x1, y1'], ['cxywh', 'cx, cy, w, h']], () => S.opts.rectFmt, set('rectFmt'))),
         h('label', {}, 'Circles', selectBox(B, [['cr', 'cx, cy, r'], ['bbox', 'x, y, d']], () => S.opts.circFmt, set('circFmt'))),

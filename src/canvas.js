@@ -188,15 +188,16 @@ function annotations(s) {
     try { ast = parse(src); } catch { return; }
     const sb = splitBase(ast, (n) => {
       const t = E.byName.get(n.obj);
-      if (!t || t === s || n.args) return false;
+      if (!t || t === s) return false;
       const a = canonAnchor(t, n.prop);
+      if (n.args) return a === (axis === 'x' ? 'cellX' : 'cellY');
       if (isGuide(t)) return a === axis;
       const r = roleOf(a);
       return !!r && r.axis === axis && r.role !== 'size';
     });
     if (sb) {
-      const t = E.byName.get(sb.base.obj);
-      const from = E.num(t, canonAnchor(t, sb.base.prop));
+      let from;
+      try { from = E.evaluate(sb.base, null); } catch { return; }
       if (!Number.isFinite(from)) return;
       const baseSrc = print(sb.base);
       const sign = at < from ? -1 : 1;
@@ -951,12 +952,14 @@ function onMove(ev) {
 
   if (g.type === 'create') {
     if (Math.hypot(sp.x - g.sp0.x, sp.y - g.sp0.y) > 4) g.moved = true;
-    const sx = snap([{ v: p.x }], g.targets.x), sy = snap([{ v: p.y }], g.targets.y);
+    const free = ev.metaKey || ev.ctrlKey;
+    const sx = free ? null : snap([{ v: p.x }], g.targets.x), sy = free ? null : snap([{ v: p.y }], g.targets.y);
     g.s1 = { x: sx?.cand, y: sy?.cand };
     g.p1 = { x: sx ? sx.cand.v : Math.round(p.x), y: sy ? sy.cand.v : Math.round(p.y) };
     snapViz = [];
-    if (sx) snapViz.push({ axis: 'x', v: sx.cand.v });
-    if (sy) snapViz.push({ axis: 'y', v: sy.cand.v });
+    const tag = (c) => (S.attach && !c.origin && g.tool !== 'circle' ? `= ${c.expr}` : null);
+    if (sx) snapViz.push({ axis: 'x', v: sx.cand.v, label: tag(sx.cand) });
+    if (sy) snapViz.push({ axis: 'y', v: sy.cand.v, label: tag(sy.cand) });
     if (g.moved) preview = { type: g.tool, x0: Math.min(g.p0.x, g.p1.x), y0: Math.min(g.p0.y, g.p1.y), x1: Math.max(g.p0.x, g.p1.x), y1: Math.max(g.p0.y, g.p1.y) };
     draw();
   }
