@@ -8,13 +8,13 @@ import { S, on, emit, checkpoint, dropCheckpoint, undo, redo, canUndo, canRedo, 
 import {
   isGuide, hasBox, TYPE_LABEL, MODES, AXES, anchorList, frWeight, isNumeric,
   addVar, deleteVar, renameEntity, validateName, setAxisMode, setCircleMode, addChild, releaseChild,
-  wrapInStack, newDoc,
+  wrapInStack, newDoc, createShape, moveLayer,
 } from './model.js';
 import { BUILTINS, fmtNum, isIdent } from './expr.js';
 import { generate, isExported } from './codegen.js';
 import { icon, TYPE_ICON } from './icons.js';
 import { demoDoc } from './examples.js';
-import { zoomBy, fitView, deleteSelection, duplicateSelection, applyDim, dimLabel, COLORS } from './canvas.js';
+import { zoomBy, fitView, deleteSelection, duplicateSelection, applyDim, dimLabel, COLORS, toggleLock, arrange, eqShapes } from './canvas.js';
 
 const nice = (v) => (Number.isFinite(v) ? fmtNum(v, 2) : '—');
 const shapeOf = (id) => S.engine.byId.get(id);
@@ -51,7 +51,7 @@ function suggestions(prefix, obj, params) {
   const out = [];
   for (const n of params) if (n.toLowerCase().startsWith(p)) out.push({ text: n, label: n, hint: 'param' });
   for (const v of S.doc.vars) if (v.name.toLowerCase().startsWith(p)) out.push({ text: v.params?.length ? v.name + '(' : v.name, label: v.name, hint: v.params?.length ? 'function' : nice(S.engine.varNum(v)) });
-  for (const s of S.doc.shapes) if (s.type !== 'dim' && s.name.toLowerCase().startsWith(p)) out.push({ text: s.name + '.', label: s.name, hint: TYPE_LABEL[s.type].toLowerCase() });
+  for (const s of S.doc.shapes) if (s.type !== 'dim' && s.type !== 'eq' && s.name.toLowerCase().startsWith(p)) out.push({ text: s.name + '.', label: s.name, hint: TYPE_LABEL[s.type].toLowerCase() });
   for (const f in BUILTINS) if (f.startsWith(p) && p) out.push({ text: f + '(', label: f + '()', hint: '' });
   return out;
 }
@@ -292,18 +292,54 @@ function buildVars(B) {
 
 // ---- objects ------------------------------------------------------------------------
 
+let dragLayer = null;
+
 function buildObjects(B) {
-  const rows = S.doc.shapes.map((s0) => {
+  // front-most first, like a layers list; a stack's cells sit under it
+  const order = [];
+  for (const head of S.doc.shapes.filter((s) => !s.parent).reverse()) {
+    order.push(head);
+    if (head.type === 'stack') for (const cid of head.children) { const c = shapeOf(cid); if (c) order.push(c); }
+  }
+  const rows = order.map((s0) => {
     const id = s0.id;
+    const flip = (key) => (e) => { e.stopPropagation(); checkpoint(); const s = shapeOf(id); if (s[key]) delete s[key]; else s[key] = true; emit('doc'); };
     const warn = h('span', { class: 'obj-warn', html: icon('warn', 14) });
-    const exp = h('button', { class: 'icon-btn tiny', type: 'button', title: 'Include in generated formulas', html: icon('code', 14), onclick: (e) => { e.stopPropagation(); checkpoint(); const s = shapeOf(id); s.export = !isExported(s); emit('doc'); } });
-    const el = h('div', { class: 'obj' + (s0.parent ? ' child' : ''), onclick: (e) => select([id], e.shiftKey) },
-      h('span', { class: `obj-icon t-${s0.type}`, html: icon(TYPE_ICON[s0.type], 15) }), h('span', { class: 'obj-name' }, s0.name), warn, exp);
+    const lock = h('button', { class: 'icon-btn tiny', type: 'button', onclick: flip('locked') });
+    const eye = h('button', { class: 'icon-btn tiny', type: 'button', onclick: flip('hidden') });
+    const exp = s0.type === 'eq' ? null : h('button', { class: 'icon-btn tiny', type: 'button', title: 'Include in generated formulas', html: icon('code', 14), onclick: (e) => { e.stopPropagation(); checkpoint(); const s = shapeOf(id); s.export = !isExported(s); emit('doc'); } });
+    const note = s0.type === 'eq' ? h('span', { class: 'obj-note' }) : null;
+    const el = h('div', { class: 'obj' + (s0.parent ? ' child' : ''), draggable: s0.parent ? null : 'true', onclick: (e) => select([id], e.shiftKey) },
+      h('span', { class: `obj-icon t-${s0.type}`, html: icon(TYPE_ICON[s0.type], 15) }), h('span', { class: 'obj-name' }, s0.name), note, warn, s0.type === 'eq' ? null : lock, eye, exp);
+    if (!s0.parent) {
+      el.addEventListener('dragstart', (e) => { dragLayer = id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', s0.name); });
+      el.addEventListener('dragend', () => { dragLayer = null; });
+    }
+    const side = (e) => (e.offsetY < el.offsetHeight / 2 ? 'above' : 'below');
+    el.addEventListener('dragover', (e) => { if (!dragLayer) return; e.preventDefault(); el.dataset.drop = side(e); });
+    el.addEventListener('dragleave', () => { delete el.dataset.drop; });
+    el.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const where = side(e);
+      delete el.dataset.drop;
+      if (!dragLayer || dragLayer === id) return;
+      checkpoint();
+      moveLayer(S.doc, dragLayer, id, where === 'above'); // higher in the list is nearer the front
+      emit('doc');
+    });
     B.push(() => {
       const s = shapeOf(id);
       if (!s) return;
       el.classList.toggle('on', S.sel.has(id));
-      exp.classList.toggle('on', isExported(s));
+      el.classList.toggle('dimmed', !!s.hidden);
+      exp?.classList.toggle('on', isExported(s));
+      lock.innerHTML = icon(s.locked ? 'lock' : 'unlock', 14);
+      lock.classList.toggle('on', !!s.locked);
+      lock.title = s.locked ? 'Locked in place. Click to unlock' : 'Lock in place';
+      eye.innerHTML = icon(s.hidden ? 'eyeoff' : 'eye', 14);
+      eye.classList.toggle('on', !!s.hidden);
+      eye.title = s.hidden ? 'Hidden. Click to show' : 'Hide';
+      if (note) note.textContent = `${s.lhs} = ${s.rhs}`;
       const err = S.engine.errors.get(id);
       warn.hidden = !err;
       warn.title = err || '';
@@ -311,7 +347,7 @@ function buildObjects(B) {
     return el;
   });
   return [
-    h('div', { class: 'panel-head' }, h('h2', {}, 'Objects'), h('span', { class: 'count' }, String(S.doc.shapes.length))),
+    h('div', { class: 'panel-head' }, h('h2', {}, 'Layers'), h('span', { class: 'count' }, String(S.doc.shapes.length))),
     h('div', { class: 'obj-list' }, rows.length ? rows : h('p', { class: 'empty' }, 'Pick a tool above and drag on the canvas.')),
   ];
 }
@@ -341,9 +377,17 @@ function axisSection(B, id, axis) {
     const sh = shapeOf(id);
     return sh ? all.filter((k) => !(k in sh[axis])).map((k) => `${k} ${nice(S.engine.num(sh, k))}`).join('   ') : '';
   });
-  const fields = Object.keys(s[axis]).map((k) => row(k,
-    exprField(B, { key: `${id}:${k}`, get: () => shapeOf(id)?.[axis][k], set: (v) => { shapeOf(id)[axis][k] = v; } }),
-    valueTag(B, () => nice(S.engine.num(shapeOf(id), k)))));
+  const fields = Object.keys(s[axis]).map((k) => {
+    const r = row(k,
+      exprField(B, { key: `${id}:${k}`, get: () => shapeOf(id)?.[axis][k], set: (v) => { shapeOf(id)[axis][k] = v; } }),
+      valueTag(B, () => nice(S.engine.num(shapeOf(id), k))));
+    B.push(() => {
+      const over = S.engine.solution().overridden.has(`${id}:${k}`);
+      r.classList.toggle('over', over);
+      r.title = over ? 'A constraint decides this instead' : '';
+    });
+    return r;
+  });
   const modes = seg(B, MODES[axis].map((m) => [m.slice().sort().join(','), m.map((k) => MODE_LABEL[k]).join(' · '), `Pin ${m.join(' and ')}`]),
     () => modeKey(shapeOf(id)[axis]),
     (v) => { const keys = MODES[axis].find((m) => m.slice().sort().join(',') === v); mutate(id, (sh) => setAxisMode(S.doc, sh, axis, keys)); });
@@ -445,6 +489,8 @@ function buildInspector(B) {
         h('li', {}, 'Drag an edge onto another edge or a guide to attach it.'),
         h('li', {}, h('kbd', {}, 'D'), ' measures between two edges. Type a value to pin the gap.'),
         h('li', {}, 'Click a pink label on the canvas to edit that constraint in place.'),
+        h('li', {}, 'Select several objects to make them equal, aligned or evenly spaced.'),
+        h('li', {}, h('kbd', {}, 'L'), ' locks an object in place. ', h('kbd', {}, '⌘'), '-click reaches what is underneath.'),
         h('li', {}, h('kbd', {}, 'Alt'), '-drag detaches a shape from what drives it.')));
   }
   if (ids.length > 1) {
@@ -452,6 +498,7 @@ function buildInspector(B) {
     const wrap = (dir) => { checkpoint(); const st = wrapInStack(S.doc, ids, dir); if (st) S.sel = new Set([st.id]); else dropCheckpoint(); emit('doc'); };
     return [
       h('div', { class: 'insp-head' }, h('h2', {}, `${ids.length} objects`)),
+      constrainSection(ids),
       rects.length > 1 ? h('div', { class: 'btn-row' }, h('button', { class: 'btn', type: 'button', onclick: () => wrap('row') }, 'Stack as row'), h('button', { class: 'btn', type: 'button', onclick: () => wrap('col') }, 'Stack as column')) : null,
       h('div', { class: 'btn-row' }, h('button', { class: 'btn', type: 'button', onclick: duplicateSelection }, 'Duplicate'), h('button', { class: 'btn danger', type: 'button', onclick: deleteSelection }, 'Delete')),
     ];
@@ -468,6 +515,7 @@ function buildInspector(B) {
   const err = h('p', { class: 'error' });
   B.push(() => { const e = S.engine.errors.get(id); err.hidden = !e; err.textContent = e || ''; });
   out.push(err);
+  if (s.type === 'eq') { out.push(eqSection(B, id)); return out; }
   if (s.type === 'dim') out.push(dimSection(B, id));
   else if (isGuide(s)) {
     out.push(h('section', { class: 'sect' }, h('div', { class: 'sect-head' }, h('h3', {}, TYPE_LABEL[s.type])),
@@ -491,7 +539,82 @@ function buildInspector(B) {
   B.push(() => { const sh = shapeOf(id); if (sh) cb.checked = isExported(sh); });
   foot.append(h('label', { class: 'check', for: 'exp-toggle' }, cb, 'Include in formulas'));
   out.push(foot);
+  const lock = iconBtn('lock', 'Lock in place (L)', toggleLock);
+  B.push(() => { const sh = shapeOf(id); if (!sh) return; lock.innerHTML = icon(sh.locked ? 'lock' : 'unlock', 16); lock.classList.toggle('active', !!sh.locked); });
+  const addEq = () => {
+    const sh = shapeOf(id);
+    const prop = isGuide(sh) ? (sh.type === 'vguide' ? 'x' : 'y') : 'w';
+    checkpoint();
+    const c = createShape(S.doc, 'eq', { lhs: `${sh.name}.${prop}`, rhs: nice(S.engine.num(sh, prop)) });
+    S.sel = new Set([c.id]);
+    emit('doc');
+  };
+  out.push(h('section', { class: 'sect foot' },
+    h('div', { class: 'arrange' }, lock, iconBtn('front', 'Bring to front (⇧])', () => arrange('front')), iconBtn('up', 'Bring forward (])', () => arrange('forward')), iconBtn('down', 'Send backward ([)', () => arrange('backward')), iconBtn('back', 'Send to back (⇧[)', () => arrange('back'))),
+    s.type === 'dim' || s.parent ? null : h('button', { class: 'btn small', type: 'button', title: 'Add an equation involving this object', onclick: addEq }, '+ Constraint')));
   return out;
+}
+
+// Quick constraints between the selected objects. The first one selected is
+// the reference; the others adjust to it.
+function constrainSection(ids) {
+  const items = ids.map(shapeOf).filter((s) => hasBox(s) || isGuide(s));
+  const ref = items[0];
+  const others = items.slice(1).filter((s) => hasBox(s) && !s.parent);
+  if (!ref || !others.length) return null;
+  const add = (pairs) => {
+    if (!pairs.length) return;
+    checkpoint();
+    for (const [lhs, rhs] of pairs) createShape(S.doc, 'eq', { lhs, rhs });
+    emit('doc');
+  };
+  const same = (anchor) => () => {
+    const axis = 'xw'.includes(anchor[0]) ? 'x' : 'y';
+    if (isGuide(ref) && ((ref.type === 'vguide') !== (axis === 'x') || anchor === 'w' || anchor === 'h')) return;
+    const r = isGuide(ref) ? `${ref.name}.${axis}` : `${ref.name}.${anchor}`;
+    add(others.map((o) => [`${o.name}.${anchor}`, r]));
+  };
+  const gaps = (axis) => () => {
+    const [a, b] = axis === 'x' ? ['x0', 'x1'] : ['y0', 'y1'];
+    const list = items.filter(hasBox).sort((p, q) => S.engine.num(p, a) - S.engine.num(q, a));
+    if (list.length < 3) return;
+    const first = `${list[1].name}.${a} - ${list[0].name}.${b}`;
+    add(list.slice(2).map((s, i) => [`${s.name}.${a} - ${list[i + 1].name}.${b}`, first]));
+  };
+  const b = (label, title, fn) => h('button', { class: 'btn small', type: 'button', title, onclick: fn }, label);
+  const boxes = hasBox(ref);
+  return h('section', { class: 'sect' },
+    h('div', { class: 'sect-head' }, h('h3', {}, 'Constrain to'), h('code', {}, ref.name)),
+    boxes ? h('div', { class: 'chips' }, h('span', {}, 'Equal'), b('width', 'Same width as the first selected', same('w')), b('height', 'Same height as the first selected', same('h'))) : null,
+    h('div', { class: 'chips' }, h('span', {}, 'Align'), b('left', 'Left edges', same('x0')), b('center', 'Horizontal centres', same('cx')), b('right', 'Right edges', same('x1')), b('top', 'Top edges', same('y0')), b('middle', 'Vertical centres', same('cy')), b('bottom', 'Bottom edges', same('y1'))),
+    items.filter(hasBox).length > 2 ? h('div', { class: 'chips' }, h('span', {}, 'Even gaps'), b('across', 'Same horizontal gap between neighbours', gaps('x')), b('down', 'Same vertical gap between neighbours', gaps('y'))) : null,
+    h('p', { class: 'hint' }, `${ref.name} was selected first, so it stays and the others adjust. Lock an object to keep it put.`));
+}
+
+function eqSection(B, id) {
+  const f = (k) => exprField(B, { key: `${id}:${k}`, get: () => shapeOf(id)?.[k], set: (v) => { shapeOf(id)[k] = v; } });
+  const status = h('p', { class: 'hint' });
+  const target = h('select', { class: 'select', onchange: () => { checkpoint(); const c = shapeOf(id); if (target.value) c.target = target.value; else delete c.target; emit('doc'); } });
+  B.push(() => {
+    const c = shapeOf(id);
+    if (!c) return;
+    const st = S.engine.solution().status.get(id) || { state: 'error', msg: 'Not solved' };
+    status.textContent = st.state === 'ok' ? 'Solved.' : st.msg;
+    status.classList.toggle('bad-text', st.state === 'conflict' || st.state === 'error');
+    if (document.activeElement === target) return;
+    const refs = [];
+    for (const side of [c.lhs, c.rhs]) for (const m of side.matchAll(/[A-Za-z_]\w*\.[A-Za-z_]\w*/g)) if (!refs.includes(m[0])) refs.push(m[0]);
+    target.replaceChildren(h('option', { value: '' }, 'Automatic'), ...refs.map((r) => h('option', { value: r }, r)));
+    target.value = c.target && refs.includes(c.target) ? c.target : '';
+  });
+  const names = () => eqShapes(shapeOf(id)).map((s) => s.name).join(', ');
+  return h('section', { class: 'sect' },
+    h('div', { class: 'sect-head' }, h('h3', {}, 'Constraint')),
+    h('div', { class: 'equation' }, f('lhs'), h('span', { class: 'eq' }, '='), f('rhs')),
+    status,
+    row('adjust', target),
+    h('p', { class: 'hint' }, 'Both sides can be any expression. The solver changes whichever object is free: plain numbers give way before formulas, and locked objects stay put. Pick "adjust" to choose.'),
+    h('div', { class: 'derived' }, valueTag(B, () => (shapeOf(id) ? `relates ${names() || 'nothing'}` : ''))));
 }
 
 const inspectorSig = () => {
@@ -508,7 +631,7 @@ const inspectorSig = () => {
 
 // ---- formulas -----------------------------------------------------------------------
 
-const KEYWORDS = new Set(['const', 'float', 'def', 'return', 'lambda', 'static', 'inline', 'int', 'SimpleNamespace', 'Rect', 'Circle', 'Grid']);
+const KEYWORDS = new Set(['var', 'new', 'Object', 'const', 'float', 'def', 'return', 'lambda', 'static', 'inline', 'int', 'SimpleNamespace', 'Rect', 'Circle', 'Grid']);
 const escHtml = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 
 function highlight(line, inputs) {
@@ -555,7 +678,7 @@ function buildFormulas(B) {
       h('div', { class: 'opt-grid' },
         h('label', {}, 'Boxes', selectBox(B, [['xywh', 'x, y, w, h'], ['xyxy', 'x0, y0, x1, y1'], ['cxywh', 'cx, cy, w, h']], () => S.opts.rectFmt, set('rectFmt'))),
         h('label', {}, 'Circles', selectBox(B, [['cr', 'cx, cy, r'], ['bbox', 'x, y, d']], () => S.opts.circFmt, set('circFmt'))),
-        h('label', {}, 'Language', selectBox(B, [['js', 'JavaScript'], ['py', 'Python'], ['c', 'C'], ['plain', 'Plain']], () => S.opts.lang, set('lang'))),
+        h('label', {}, 'Language', selectBox(B, [['js', 'JavaScript'], ['py', 'Python'], ['java', 'Java'], ['c', 'C'], ['plain', 'Plain']], () => S.opts.lang, set('lang'))),
         h('label', {}, 'Names', selectBox(B, [['snake', 'box_x'], ['camel', 'boxX'], ['object', 'box.x']], () => S.opts.naming, set('naming'))))),
     code,
   ];

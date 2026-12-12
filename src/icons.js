@@ -31,10 +31,17 @@ const P = {
   down: '<path d="M6 10l6 6 6-6"/>',
   fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   warn: '<path d="M12 4l9 16H3zM12 10v5M12 17.5v.5"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',
+  unlock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 017.6-1.8"/>',
+  eye: '<path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.8"/>',
+  eyeoff: '<path d="M4 4l16 16M10 5.8a9.600 9.600 0 012-.3c6.400 0 10 6.500 10 6.500a17 17 0 01-3 3.700M6.300 7.700A17 17 0 002 12s3.600 6.500 10 6.500c1.300 0 2.500-.3 3.600-.7"/>',
+  equal: '<path d="M6 9h12M6 15h12"/>',
+  front: '<path d="M12 20V9M7 13l5-5 5 5M5 4h14"/>',
+  back: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
   duplicate: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 4H6a2 2 0 00-2 2v10"/>',
 };
 
 export const icon = (name, size = 18) =>
   `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || ''}</svg>`;
 
-export const TYPE_ICON = { rect: 'rect', frame: 'frame', gbox: 'gbox', stack: 'stack', grid: 'grid', circle: 'circle', vguide: 'vguide', hguide: 'hguide', dim: 'dim' };
+export const TYPE_ICON = { rect: 'rect', frame: 'frame', gbox: 'gbox', stack: 'stack', grid: 'grid', circle: 'circle', vguide: 'vguide', hguide: 'hguide', dim: 'dim', eq: 'equal' };

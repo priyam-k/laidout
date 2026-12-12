@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse, print, renameIdent } from '../src/expr.js';
 import { simplify, splitBase } from '../src/simplify.js';
-import { Engine, setAxisMode, setAnchor, adjustExpr, deleteShapes, deleteVar, renameEntity, createShape, addChild, newDoc, addVar } from '../src/model.js';
+import { reorder, moveLayer, Engine, setAxisMode, setAnchor, adjustExpr, deleteShapes, deleteVar, renameEntity, createShape, addChild, newDoc, addVar } from '../src/model.js';
 import { generate } from '../src/codegen.js';
 import { demoDoc } from '../src/examples.js';
 
@@ -252,4 +252,26 @@ test('java output compiles in shape', () => {
   const obj = generate(e, { lang: 'java', naming: 'object' }).text;
   assert.match(obj, /var header = new Object\(\) \{ float x = pad, y = pad, w = content\.w, h = headerH; \};/);
   assert.match(obj, /x = grid1\.cellX\(1\)/);
+});
+
+test('locked objects stay put when a constraint has to move something', () => {
+  const doc = newDoc();
+  const a = box(doc, 'a', 10, 100), b = box(doc, 'b', 200, 60);
+  eq(doc, 'b.x0', 'a.x0'); // by default b (named first) adjusts
+  assert.equal(new Engine(doc).num(b, 'x0'), 10);
+  b.locked = true;
+  const e = new Engine(doc);
+  assert.equal(e.num(b, 'x0'), 200);
+  assert.equal(e.num(a, 'x0'), 200);
+});
+
+test('layer order: a stack moves with its cells', () => {
+  const doc = demoDoc();
+  const names = () => doc.shapes.map((s) => s.name).join(',');
+  reorder(doc, ['s_side'], 'back');
+  assert.ok(names().startsWith('body,sidebar,main,screen'));
+  reorder(doc, ['s_body'], 'forward');
+  assert.ok(names().startsWith('screen,body,sidebar,main,content'));
+  moveLayer(doc, 's_card', 's_screen', false);
+  assert.ok(names().startsWith('card,screen,body'));
 });

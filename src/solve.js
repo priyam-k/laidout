@@ -8,7 +8,7 @@
 // each unknown ends up as a formula over variables and the remaining shapes.
 //
 // There are usually more equations than unknowns, so they are taken in order
-// of how much the user meant them: constraints first, then pins that are
+// of how much the user meant them: constraints first, then locked shapes, then pins that are
 // formulas, then pins that are plain numbers (which is just where the shape
 // happened to be). An equation that contradicts the ones before it is
 // dropped: a pin is reported as overridden, a constraint as conflicting.
@@ -96,7 +96,7 @@ export function solveConstraints(engine) {
       const t = targets.get(unit);
       pins.push({
         src: { pin: `${s.id}:${key}` }, lhs: expandAnchor(s, anchor), rhs, expanded: true,
-        rank: [isNumeric(src) ? 1 : 0, t ? 1 : 0, t?.has(kind) ? 1 : 0, s.locked ? 0 : 1, kind === 'size' ? 0 : 1, index],
+        rank: [s.locked ? 0 : 1, isNumeric(src) ? 1 : 0, t ? 1 : 0, t?.has(kind) ? 1 : 0, kind === 'size' ? 0 : 1, index],
       });
     };
     if (out.units.has(`${s.id}:p`)) { unknowns.push(`§${s.id}:p`); pin(`${s.id}:p`, 'pos', s.type === 'vguide' ? 'x' : 'y', s.pos); }

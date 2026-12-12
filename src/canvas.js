@@ -3,9 +3,9 @@
 import { S, emit, checkpoint, dropCheckpoint, undo, redo, select, setTool } from './store.js';
 import {
   Engine, isBox, isGuide, hasBox, roleOf, AXES, createShape, addChild, setAnchor, canSet,
-  adjustExpr, deleteShapes, duplicateShapes, frWeight, isNumeric, canonAnchor,
+  adjustExpr, deleteShapes, duplicateShapes, frWeight, isNumeric, canonAnchor, isHidden, isLocked, reorder,
 } from './model.js';
-import { parse, print, fmtNum, neg } from './expr.js';
+import { parse, print, fmtNum, neg, walk } from './expr.js';
 import { simplify, splitBase, cost } from './simplify.js';
 
 let host, svg, editor;
@@ -183,7 +183,9 @@ function flatten(ast, depth = 0) {
 function annotations(s) {
   const E = S.engine;
   const out = [];
+  const over = (k) => E.solution().overridden.has(`${s.id}:${k}`);
   const posAnn = (axis, anchor, src, at, perp) => {
+    if (over(anchor) || (isGuide(s) && over('pos'))) return;
     let ast;
     try { ast = parse(src); } catch { return; }
     const sb = splitBase(ast, (n) => {
@@ -239,7 +241,7 @@ function annotations(s) {
       continue;
     }
     const pinned = s[axis];
-    const sizeSrc = pinned[A.size];
+    const sizeSrc = over(A.size) ? null : pinned[A.size];
     const sizeText = sizeSrc ?? nice(hi - lo);
     const lw = sizeText.length * CH + 12;
     out.push({ axis, a: lo, b: hi, perp: otherHi + (axis === 'x' ? 18 : 14 + lw / 2) / z, text: sizeText, value: sizeText, size: true, derived: sizeSrc == null, set: (v) => setAnchor(S.doc, shapeOf(s.id), A.size, v) });
@@ -248,7 +250,7 @@ function annotations(s) {
   }
   if (s.type === 'circle') {
     const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
-    out.push({ axis: 'x', a: cx, b: b.x1, perp: cy, text: `r ${s.r}`, value: s.r, size: true, radius: true, set: (v) => setAnchor(S.doc, shapeOf(s.id), 'r', v) });
+    out.push({ axis: 'x', a: cx, b: b.x1, perp: cy, text: `r ${over('r') ? nice((b.x1 - b.x0) / 2) : s.r}`, value: s.r, derived: over('r'), size: true, radius: true, set: (v) => setAnchor(S.doc, shapeOf(s.id), 'r', v) });
   }
   return out;
 }
@@ -278,7 +280,7 @@ export function draw() {
   const rectOf = (b) => `x="${X(b.x0)}" y="${Y(b.y0)}" width="${Math.max(0, (b.x1 - b.x0) * z)}" height="${Math.max(0, (b.y1 - b.y0) * z)}"`;
 
   for (const s of S.doc.shapes) {
-    if (s.type === 'dim') continue;
+    if (s.type === 'dim' || s.type === 'eq' || isHidden(S.doc, s)) continue;
     if (isGuide(s)) {
       const v = E.num(s, s.type === 'vguide' ? 'x' : 'y');
       if (!Number.isFinite(v)) continue;
@@ -332,10 +334,31 @@ export function draw() {
 
   // dimensions
   for (const d of S.doc.shapes) {
-    if (d.type !== 'dim') continue;
+    if (d.type !== 'dim' || d.hidden) continue;
     const g = dimGeometry(d);
     if (!g) continue;
     P.push(dimLine(d.axis, g.a, g.b, g.perp, dimLabel(d).text, 'user' + (sel.has(d.id) ? ' on' : ''), g.ext, { kind: 'dim', id: d.id }));
+  }
+
+  // constraints: a small badge between the things each one relates
+  const taken = new Map();
+  for (const c of S.doc.shapes) {
+    if (c.type !== 'eq' || c.hidden) continue;
+    const boxes = eqShapes(c).filter((s) => !isHidden(S.doc, s)).map((s) => E.box(s)).filter(Boolean);
+    if (!boxes.length) continue;
+    const mid = (b) => [(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2];
+    let [wx, wy] = mid(boxes[0]);
+    if (boxes.length > 1) { const [x2, y2] = mid(boxes[1]); wx = (wx + x2) / 2; wy = (wy + y2) / 2; } else { wx = boxes[0].x1; wy = boxes[0].y0; }
+    const key = `${Math.round(X(wx) / 12)},${Math.round(Y(wy) / 12)}`;
+    const n = taken.get(key) || 0;
+    taken.set(key, n + 1);
+    const bx = Math.round(X(wx)) - 9 + n * 21, by = Math.round(Y(wy)) - 9;
+    const st = E.solution().status.get(c.id)?.state || 'error';
+    const bad = st === 'conflict' || st === 'error';
+    const on = sel.has(c.id);
+    if (on) for (const b of boxes) P.push(`<rect ${rectOf(b)} class="eq-ref"/>`);
+    P.push(`<g class="eq-badge${bad ? ' bad' : ''}${on ? ' on' : ''}"><title>${esc(`${c.lhs} = ${c.rhs}`)}</title><rect x="${bx}" y="${by}" width="18" height="18" rx="5"/>${text(bx + 9, by + 13, bad ? '!' : '=', '', 'middle')}</g>`);
+    hits.push({ kind: 'eq', id: c.id, rect: { x: bx, y: by, w: 18, h: 18 } });
   }
 
   // selection
@@ -354,7 +377,7 @@ export function draw() {
       }
       P.push(dimLine(a.axis, a.a, a.b, a.perp, a.text, 'ann' + (a.derived ? ' derived' : ''), null, { kind: 'ann', ann: a }));
     }
-    for (const hnd of handles(s)) P.push(`<rect x="${hnd.x - 4}" y="${hnd.y - 4}" width="8" height="8" rx="2" class="handle"/>`);
+    if (!isLocked(S.doc, s)) for (const hnd of handles(s)) P.push(`<rect x="${hnd.x - 4}" y="${hnd.y - 4}" width="8" height="8" rx="2" class="handle"/>`);
   }
 
   // interaction overlays
@@ -419,41 +442,53 @@ function handles(s) {
 
 const inRect = (p, r, pad = 0) => p.x >= r.x - pad && p.x <= r.x + r.w + pad && p.y >= r.y - pad && p.y <= r.y + r.h + pad;
 
-function hitShape(p) {
+// Shapes a constraint mentions.
+export function eqShapes(c) {
+  const out = [];
+  for (const src of [c.lhs, c.rhs]) {
+    try { walk(parse(src), (n) => { const s = n.t === 'ref' && S.engine.byName.get(n.obj); if (s && !out.includes(s)) out.push(s); }); } catch { /* invalid */ }
+  }
+  return out;
+}
+
+// Everything under a point, best candidate first: labels, guides, then
+// shapes from the front layer to the back, then container interiors.
+function hitList(p) {
   const E = S.engine;
-  const t = 5 / S.view.z;
+  const z = S.view.z;
+  const t = 5 / z;
   const sp = { x: X(p.x), y: Y(p.y) };
-  for (const h of hits) if (h.kind === 'dim' && inRect(sp, h.rect, 1)) return shapeOf(h.id);
-  let best = null, bestArea = Infinity;
+  const top = [], mid = [], deep = [];
+  const usable = (s) => s && !isHidden(S.doc, s) && !isLocked(S.doc, s);
+  for (const h of hits) {
+    if ((h.kind !== 'dim' && h.kind !== 'eq') || !inRect(sp, h.rect, 1)) continue;
+    const s = shapeOf(h.id);
+    if (usable(s) && !top.includes(s)) top.push(s);
+  }
   for (let i = S.doc.shapes.length - 1; i >= 0; i--) {
     const s = S.doc.shapes[i];
-    if (s.type === 'vguide') { if (Math.abs(E.num(s, 'x') - p.x) <= t) return s; continue; }
-    if (s.type === 'hguide') { if (Math.abs(E.num(s, 'y') - p.y) <= t) return s; continue; }
+    if (s.type === 'dim' || s.type === 'eq' || !usable(s)) continue;
+    if (s.type === 'vguide') { if (Math.abs(E.num(s, 'x') - p.x) <= t) top.push(s); continue; }
+    if (s.type === 'hguide') { if (Math.abs(E.num(s, 'y') - p.y) <= t) top.push(s); continue; }
     const b = E.box(s);
     if (!b) continue;
     const inside = p.x >= b.x0 - t && p.x <= b.x1 + t && p.y >= b.y0 - t && p.y <= b.y1 + t;
-    const label = s.type === 'frame' && p.x >= b.x0 && p.x <= b.x0 + (s.name.length * 7) / S.view.z && p.y >= b.y0 - 20 / S.view.z && p.y <= b.y0;
+    const label = s.type === 'frame' && p.x >= b.x0 && p.x <= b.x0 + (s.name.length * 7) / z && p.y >= b.y0 - 20 / z && p.y <= b.y0;
     if (!inside && !label) continue;
-    let area = (b.x1 - b.x0) * (b.y1 - b.y0);
     if (s.type === 'circle') {
       const rx = (b.x1 - b.x0) / 2 + t, ry = (b.y1 - b.y0) / 2 + t;
       const dx = p.x - (b.x0 + b.x1) / 2, dy = p.y - (b.y0 + b.y1) / 2;
       if ((dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) > 1) continue;
     }
-    if (s.type === 'frame' && !label) {
-      const deep = p.x > b.x0 + t && p.x < b.x1 - t && p.y > b.y0 + t && p.y < b.y1 - t;
-      if (deep) continue;
-      area = 0;
-    }
-    if (s.type === 'gbox' || s.type === 'stack' || s.type === 'grid') {
-      const deep = p.x > b.x0 + t && p.x < b.x1 - t && p.y > b.y0 + t && p.y < b.y1 - t;
-      if (deep) area = area * 4 + 1e6; // interior counts, but anything inside wins
-      else area = 0;
-    }
-    if (area < bestArea) { best = s; bestArea = area; }
+    const within = p.x > b.x0 + t && p.x < b.x1 - t && p.y > b.y0 + t && p.y < b.y1 - t;
+    if (s.type === 'frame') { if (label || !within) mid.push(s); continue; }
+    if ((s.type === 'gbox' || s.type === 'stack' || s.type === 'grid') && within) { deep.push({ s, area: (b.x1 - b.x0) * (b.y1 - b.y0) }); continue; }
+    mid.push(s);
   }
-  return best;
+  deep.sort((a, b) => a.area - b.area);
+  return [...top, ...mid, ...deep.map((d) => d.s)];
 }
+const hitShape = (p) => hitList(p)[0] || null;
 
 // Anchors near a point, one per axis, for the dimension tool.
 function anchorsAt(p) {
@@ -467,6 +502,7 @@ function anchorsAt(p) {
   offer('x', { id: null, anchor: 'x', v: 0 }, Math.abs(p.x) + t * 0.5);
   offer('y', { id: null, anchor: 'y', v: 0 }, Math.abs(p.y) + t * 0.5);
   for (const s of S.doc.shapes) {
+    if (isHidden(S.doc, s)) continue;
     if (s.type === 'vguide') { const v = E.num(s, 'x'); offer('x', { id: s.id, anchor: 'x', v }, Math.abs(p.x - v)); continue; }
     if (s.type === 'hguide') { const v = E.num(s, 'y'); offer('y', { id: s.id, anchor: 'y', v }, Math.abs(p.y - v)); continue; }
     const b = E.box(s);
@@ -504,7 +540,7 @@ function snapTargets(exclude) {
   const E = S.engine;
   const out = { x: [{ v: 0, expr: '0', origin: true }], y: [{ v: 0, expr: '0', origin: true }] };
   for (const s of S.doc.shapes) {
-    if (exclude.has(s.id) || s.type === 'dim') continue;
+    if (exclude.has(s.id) || s.type === 'dim' || s.type === 'eq' || isHidden(S.doc, s)) continue;
     if (s.type === 'vguide') { out.x.push({ v: E.num(s, 'x'), expr: `${s.name}.x`, guide: true }); continue; }
     if (s.type === 'hguide') { out.y.push({ v: E.num(s, 'y'), expr: `${s.name}.y`, guide: true }); continue; }
     const b = E.box(s);
@@ -555,11 +591,11 @@ function adjustAxis(s, base, axis, mode, d) {
   if (isGuide(s)) {
     if ((s.type === 'vguide') !== (axis === 'x') || mode !== 'move') return false;
     const v = adjustExpr(base.pos, d);
-    if (v == null) return false;
+    if (v == null || S.engine.solution().overridden.has(`${s.id}:pos`)) return false;
     s.pos = v;
     return true;
   }
-  if (s.type === 'dim') return false;
+  if (s.type === 'dim' || s.type === 'eq') return false;
   if (s.parent) {
     if (mode !== 'end') return false;
     const st = shapeOf(s.parent);
@@ -588,6 +624,8 @@ function adjustAxis(s, base, axis, mode, d) {
     else if (has('end') && has('size')) { if (end) plan.push([A.end, d]); plan.push([A.size, end ? d : -d]); }
     else return false;
   }
+  const over = S.engine.solution().overridden;
+  if (plan.some(([k]) => over.has(`${s.id}:${k}`))) return false;
   const next = { ...pinned };
   for (const [k, delta] of plan) {
     const v = adjustExpr(pinned[k], delta);
@@ -692,7 +730,7 @@ export function applyDim(id, src) {
   const build = (from, sign) => print(simplify(parse(sign > 0 ? `${refOf(from)} + (${src})` : `${refOf(from)} - (${src})`)));
   const attempt = (target, from, sign) => {
     const t = target.id && shapeOf(target.id);
-    if (!t || !canSet(S.doc, t, target.anchor)) return false;
+    if (!t || isLocked(S.doc, t) || !canSet(S.doc, t, target.anchor)) return false;
     return tryChange(t.id, () => {
       const tt = S.doc.shapes.find((x) => x.id === t.id);
       if (from.id === target.id) {
@@ -709,7 +747,7 @@ export function applyDim(id, src) {
   const fwd = vb >= va ? 1 : -1;
   if (attempt(d.b, d.a, fwd) || attempt(d.a, d.b, -fwd)) { emit('doc'); return null; }
   dropCheckpoint();
-  return 'Neither end can be pinned (driven by a layout, or it would be circular)';
+  return 'Neither end can be moved (locked, driven by a layout, or it would be circular)';
 }
 
 export function editDim(id) {
@@ -732,7 +770,7 @@ function cursor(c) {
 function handleAt(sp) {
   if (S.sel.size !== 1) return null;
   const s = shapeOf([...S.sel][0]);
-  if (!s) return null;
+  if (!s || isLocked(S.doc, s)) return null;
   return handles(s).find((h) => Math.abs(h.x - sp.x) <= 6 && Math.abs(h.y - sp.y) <= 6) || null;
 }
 
@@ -767,7 +805,13 @@ function onDown(ev) {
       gesture = { type: 'resize', start: p, id: s.id, base: structuredClone(s), box: S.engine.box(s), hx: hnd.hx, hy: hnd.hy, moved: false, snap: {} };
       return;
     }
-    const s = hitShape(p);
+    const list = hitList(p);
+    let s = list[0];
+    if ((ev.metaKey || ev.ctrlKey) && list.length > 1) {
+      // Cmd/Ctrl-click reaches whatever is underneath the current selection
+      s = list[(list.findIndex((x) => S.sel.has(x.id)) + 1) % list.length];
+      select([s.id]);
+    }
     if (!s) {
       if (!ev.shiftKey && S.sel.size) select([]);
       gesture = { type: 'marquee', start: p };
@@ -779,6 +823,7 @@ function onDown(ev) {
       return;
     }
     if (!S.sel.has(s.id)) select([s.id]);
+    if (s.type === 'eq' || isLocked(S.doc, s)) return;
     if (s.type === 'dim') { gesture = { type: 'dimdrag', id: s.id, start: p, offset: s.offset, moved: false }; return; }
     startMove(p);
     return;
@@ -881,7 +926,7 @@ function onMove(ev) {
       const st = s.parent && shapeOf(s.parent);
       const axes = ['x', 'y'].filter((a) => g.locked[a] && !(isGuide(s) && (s.type === 'vguide') !== (a === 'x')));
       if (st) note = `placed by ${st.name}`;
-      else if (axes.length) note = `${axes.join(' and ')} driven by a formula · Alt-drag to detach`;
+      else if (axes.length) note = S.engine.solution().shapes.has(s.id) ? `${axes.join(' and ')} held by a constraint` : `${axes.join(' and ')} driven by a formula · Alt-drag to detach`;
     }
     snapViz = ['x', 'y'].filter((a) => g.snap[a] && !(g.ids.length === 1 && g.locked[a])).map((a) => ({ axis: a, v: g.snap[a].cand.v, label: S.attach && !g.snap[a].cand.origin ? `= ${g.snap[a].cand.expr}` : null }));
     emit('doc');
@@ -999,7 +1044,7 @@ function onUp(ev) {
   if (g.type === 'marquee') {
     const b = { x0: Math.min(g.start.x, p.x), y0: Math.min(g.start.y, p.y), x1: Math.max(g.start.x, p.x), y1: Math.max(g.start.y, p.y) };
     if ((b.x1 - b.x0) * S.view.z > 3 || (b.y1 - b.y0) * S.view.z > 3) {
-      const ids = S.doc.shapes.filter((s) => { const sb = S.engine.box(s); return sb && sb.x0 >= b.x0 && sb.x1 <= b.x1 && sb.y0 >= b.y0 && sb.y1 <= b.y1; }).map((s) => s.id);
+      const ids = S.doc.shapes.filter((s) => { const sb = !isHidden(S.doc, s) && !isLocked(S.doc, s) && S.engine.box(s); return sb && sb.x0 >= b.x0 && sb.x1 <= b.x1 && sb.y0 >= b.y0 && sb.y1 <= b.y1; }).map((s) => s.id);
       select(ids, ev.shiftKey);
     } else draw();
     return;
@@ -1050,7 +1095,7 @@ function onUp(ev) {
 function onDblClick(ev) {
   const sp = evPos(ev);
   const h = hits.find((x) => x.kind === 'dim' && inRect(sp, x.rect, 2));
-  if (h) editDim(h.id);
+  if (h && !isLocked(S.doc, shapeOf(h.id))) editDim(h.id);
 }
 
 function onWheel(ev) {
@@ -1071,6 +1116,22 @@ export function deleteSelection() {
   checkpoint();
   deleteShapes(S.doc, [...S.sel]);
   S.sel.clear();
+  emit('doc');
+}
+
+export function toggleLock() {
+  const items = [...S.sel].map(shapeOf).filter(Boolean);
+  if (!items.length) return;
+  checkpoint();
+  const lock = !items.every((s) => s.locked);
+  for (const s of items) { if (lock) s.locked = true; else delete s.locked; }
+  emit('doc');
+}
+
+export function arrange(how) {
+  if (!S.sel.size) return;
+  checkpoint();
+  reorder(S.doc, [...S.sel], how);
   emit('doc');
 }
 
@@ -1111,7 +1172,7 @@ function onKey(e) {
     checkpoint('nudge');
     const set = new Set(S.sel);
     for (const id of S.sel) {
-      if (S.engine.dependsOnAny(id, set)) continue;
+      if (S.engine.dependsOnAny(id, set) || isLocked(S.doc, shapeOf(id))) continue;
       const s = shapeOf(id), base = structuredClone(s);
       if (dx) adjustAxis(s, base, 'x', 'move', dx);
       if (dy) adjustAxis(s, base, 'y', 'move', dy);
@@ -1119,6 +1180,13 @@ function onKey(e) {
     emit('doc');
     return;
   }
+  if ('[]{}'.includes(e.key) && S.sel.size) {
+    checkpoint();
+    reorder(S.doc, [...S.sel], { ']': 'forward', '[': 'backward', '}': 'front', '{': 'back' }[e.key]);
+    emit('doc');
+    return;
+  }
+  if (k === 'l' && S.sel.size) { toggleLock(); return; }
   if (TOOL_KEYS[k]) { dimA = null; setTool(TOOL_KEYS[k]); }
 }
 

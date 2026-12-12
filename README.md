@@ -21,7 +21,7 @@ the code is loaded as ES modules.
 - **Variables** (left) are numbers with sliders, formulas such as `W - 2*pad`,
   or functions such as `col(i) = pad + i*(cw + gap)`.
 - **Shapes**: rectangle, circle, frame, guide box, vertical/horizontal guide,
-  dimension, plus two layout components, stack (flex row/column) and grid.
+  dimension, constraint, plus two layout components, stack (flex row/column) and grid.
 - Each axis of a box is pinned by two quantities. Switch between `x · w`,
   `x · x1`, `cx · w` and `x1 · w` in the inspector; expressions are rewritten so
   nothing moves.
@@ -38,6 +38,26 @@ the code is loaded as ES modules.
 - Dragging changes plain numbers and numeric offsets (`a.x1 + 8`). Something
   driven purely by a formula stays put; Alt-drag detaches it.
 
+### Constraints
+
+A constraint is an equation such as `b.w = a.w` or
+`c.x0 - b.x1 = b.x0 - a.x1`. Select several objects and use the Equal, Align
+and Even gaps buttons, or add one from a single object and type both sides.
+
+All constraints are solved together as a linear system, symbolically, so three
+boxes with equal widths and equal gaps spanning `L` to `R` come out as
+`(R - 2*gap - L)/3`. When something has to give, plain numbers give way before
+formulas, and locked objects stay where they are. A field a constraint has
+taken over is shown struck through; a constraint that contradicts earlier ones
+is flagged in the layers list.
+
+### Layers
+
+The list on the left is front-to-back. Drag rows to reorder (or `[` `]`, with
+Shift for all the way), lock an object in place (`L`) so it cannot be dragged
+or picked on the canvas, or hide it. Cmd/Ctrl-click on the canvas selects what
+is underneath the current selection.
+
 ### Formulas
 
 The panel on the right regenerates as you edit.
@@ -49,7 +69,7 @@ The panel on the right regenerates as you edit.
 
 Boxes can be emitted as `x, y, w, h`, `x0, y0, x1, y1` or `cx, cy, w, h`
 regardless of how they were pinned while designing; circles as `cx, cy, r` or
-`x, y, d`. Output is JavaScript, Python, C or plain text, with `box_x`, `boxX`
+`x, y, d`. Output is JavaScript, Python, Java, C or plain text, with `box_x`, `boxX`
 or `box.x` naming.
 
 ## Code map
@@ -59,6 +79,7 @@ or `box.x` naming.
 | `src/expr.js` | expression tokenizer, parser, printer |
 | `src/simplify.js` | symbolic simplifier that keeps formulas short |
 | `src/model.js` | document model, evaluation engine, edit operations |
+| `src/solve.js` | symbolic linear solver for constraints |
 | `src/codegen.js` | formula generation (levels, formats, languages) |
 | `src/canvas.js` | drawing, dragging, snapping, dimension tool |
 | `src/panels.js` | variables, objects, inspector, formulas, toolbar |
