@@ -12,6 +12,7 @@ import {
   num, ref, add, sub, mul, div, neg, BUILTINS, ExprError, isIdent,
 } from './expr.js';
 import { simplify } from './simplify.js';
+import { solveConstraints } from './solve.js';
 
 export const AXES = {
   x: { start: 'x0', end: 'x1', center: 'cx', size: 'w' },
@@ -28,11 +29,11 @@ export const hasBox = (s) => isBox(s) || s.type === 'circle';
 
 export const TYPE_LABEL = {
   rect: 'Rectangle', frame: 'Frame', gbox: 'Guide box', stack: 'Stack', grid: 'Grid',
-  circle: 'Circle', vguide: 'Vertical guide', hguide: 'Horizontal guide', dim: 'Dimension',
+  circle: 'Circle', vguide: 'Vertical guide', hguide: 'Horizontal guide', dim: 'Dimension', eq: 'Constraint',
 };
 const NAME_BASE = {
   rect: 'box', frame: 'frame', gbox: 'area', stack: 'row', grid: 'grid',
-  circle: 'circle', vguide: 'gx', hguide: 'gy', dim: 'dim',
+  circle: 'circle', vguide: 'gx', hguide: 'gy', dim: 'dim', eq: 'eq',
 };
 
 export const MODES = {
@@ -55,6 +56,7 @@ export function canonAnchor(shape, prop) {
   if (shape.type === 'vguide') return ['x', 'x0', 'x1', 'cx', 'pos'].includes(prop) ? 'x' : null;
   if (shape.type === 'hguide') return ['y', 'y0', 'y1', 'cy', 'pos'].includes(prop) ? 'y' : null;
   if (shape.type === 'dim') return ['value', 'len', 'length'].includes(prop) ? 'value' : null;
+  if (shape.type === 'eq') return null;
   const p = ALIAS[prop] || prop;
   if (ROLE[p]) return p;
   if (EXTRA[shape.type]?.includes(p)) return p;
@@ -66,6 +68,7 @@ export function anchorList(shape) {
   if (shape.type === 'vguide') return ['x'];
   if (shape.type === 'hguide') return ['y'];
   if (shape.type === 'dim') return ['value'];
+  if (shape.type === 'eq') return [];
   const base = ['x', 'y', 'w', 'h', 'x0', 'y0', 'x1', 'y1', 'cx', 'cy'];
   const fns = Object.keys(FNS[shape.type] || {}).map((f) => `${f}()`);
   return [...base, ...(EXTRA[shape.type] || []), ...fns];
@@ -119,11 +122,33 @@ export class Engine {
 
   parse(src) { return parseCached(src); }
 
+  // Result of solving the constraints (see solve.js), computed on first use.
+  solution() {
+    if (!this.sol) {
+      this.sol = { solved: new Map(), units: new Set(), shapes: new Set(), overridden: new Set(), status: new Map() };
+      this.sol = solveConstraints(this);
+      for (const [id, st] of this.sol.status) if (st.state === 'error' || st.state === 'conflict') this.errors.set(id, st.msg);
+    }
+    return this.sol;
+  }
+
+  solvedFor(key) {
+    const v = this.solution().solved.get('§' + key);
+    if (!v) throw new ExprError('The constraints do not pin this down');
+    return v;
+  }
+
   children(stack) { return (stack.children || []).map((id) => this.byId.get(id)).filter(Boolean); }
 
   // The two pinned roles of an axis, as expression trees.
   slots(shape, axis) {
-    const A = AXES[axis];
+    const sol = this.solution();
+    if (shape.type === 'circle' && sol.units.has(`${shape.id}:c`)) {
+      return { center: this.solvedFor(`${shape.id}:c${axis}`), size: mul(num(2), this.solvedFor(`${shape.id}:r`)) };
+    }
+    if (sol.units.has(`${shape.id}:${axis}`)) {
+      return { start: this.solvedFor(`${shape.id}:${axis}s`), size: this.solvedFor(`${shape.id}:${axis}z`) };
+    }
     if (shape.type === 'circle') {
       const out = { size: mul(num(2), this.parse(shape.r)) };
       const [k] = Object.keys(shape[axis]);
@@ -187,7 +212,9 @@ export class Engine {
   def(shape, anchor) {
     const n = shape.name;
     switch (shape.type) {
-      case 'vguide': case 'hguide': return this.parse(shape.pos);
+      case 'vguide': case 'hguide':
+        return this.solution().units.has(`${shape.id}:p`) ? this.solvedFor(`${shape.id}:p`) : this.parse(shape.pos);
+      case 'eq': throw new ExprError('A constraint has no value');
       case 'dim': {
         const end = (p) => {
           if (!p.id) return num(0);
@@ -198,9 +225,9 @@ export class Engine {
         return sub(end(shape.b), end(shape.a));
       }
     }
-    if (shape.type === 'circle') {
-      if (anchor === 'r') return this.parse(shape.r);
-      if (anchor === 'd') return mul(num(2), this.parse(shape.r));
+    if (shape.type === 'circle' && (anchor === 'r' || anchor === 'd')) {
+      const r = this.solution().units.has(`${shape.id}:c`) ? this.solvedFor(`${shape.id}:r`) : this.parse(shape.r);
+      return anchor === 'r' ? r : mul(num(2), r);
     }
     if (shape.type === 'stack') {
       const main = shape.dir === 'col' ? 'y' : 'x';
@@ -403,6 +430,8 @@ export class Engine {
     for (const f of shapeFields(shape)) scan(f.get());
     if (shape.parent) { out.add(shape.parent); for (const k of this.byId.get(shape.parent)?.children || []) out.add(k); }
     if (shape.type === 'dim') { if (shape.a.id) out.add(shape.a.id); if (shape.b.id) out.add(shape.b.id); }
+    const linked = this.solution().shapes;
+    if (linked.has(shape.id)) for (const id of linked) out.add(id);
     out.delete(shape.id);
     return out;
   }
@@ -454,6 +483,7 @@ export function shapeFields(s) {
   if (isGuide(s)) out.push(field(s, 'pos'));
   if (s.type === 'stack') ['padX', 'padY', 'gap'].forEach((k) => out.push(field(s, k)));
   if (s.type === 'grid') ['cols', 'rows', 'gapX', 'gapY', 'padX', 'padY'].forEach((k) => out.push(field(s, k)));
+  if (s.type === 'eq') { out.push(field(s, 'lhs'), field(s, 'rhs')); if (s.target) out.push(field(s, 'target')); }
   if (s.parent) {
     if (frWeight(s.basis) === null) out.push(field(s, 'basis'));
     out.push(field(s, 'cross'));
@@ -518,6 +548,7 @@ export function createShape(doc, type, g = {}) {
   if (type === 'stack') Object.assign(s, { dir: g.dir || 'row', padX: '0', padY: '0', gap: '8', justify: 'start', align: 'stretch', children: [] });
   if (type === 'grid') Object.assign(s, { cols: '3', rows: '2', gapX: '8', gapY: '8', padX: '0', padY: '0' });
   if (type === 'dim') Object.assign(s, { a: g.a, b: g.b, axis: g.axis, offset: g.offset ?? -24 });
+  if (type === 'eq') Object.assign(s, { lhs: g.lhs, rhs: g.rhs });
   doc.shapes.push(s);
   return s;
 }
@@ -557,6 +588,13 @@ export function deleteShapes(doc, ids) {
   for (const s of doc.shapes) if (gone.has(s.id) && s.type === 'stack') s.children.forEach((c) => gone.add(c));
   for (const s of doc.shapes) if (s.type === 'dim' && (gone.has(s.a.id) || gone.has(s.b.id))) gone.add(s.id);
   const names = new Set(doc.shapes.filter((s) => gone.has(s.id)).map((s) => s.name));
+  // a constraint about a deleted object goes with it
+  for (const s of doc.shapes) {
+    if (s.type !== 'eq' || gone.has(s.id)) continue;
+    for (const src of [s.lhs, s.rhs]) {
+      try { walk(parse(src), (n) => { if (n.t === 'ref' && names.has(n.obj)) gone.add(s.id); }); } catch { /* invalid */ }
+    }
+  }
   const value = (n) => {
     try { return num(Number(fmtNum(eng.evaluate(n, null), 3))); } catch { return num(0); }
   };
@@ -603,7 +641,7 @@ export function setCircleMode(doc, shape, axis, key) {
 // Is this anchor something the user can pin directly?
 export function canSet(doc, shape, anchor) {
   if (isGuide(shape)) return true;
-  if (shape.type === 'dim') return false;
+  if (shape.type === 'dim' || shape.type === 'eq') return false;
   if (anchor === 'r' || anchor === 'd') return shape.type === 'circle';
   const r = ROLE[anchor];
   if (!r) return false;
@@ -673,7 +711,7 @@ export function duplicateShapes(doc, ids) {
   };
   for (const id of ids) {
     const s = doc.shapes.find((x) => x.id === id);
-    if (!s || s.type === 'dim') continue;
+    if (!s || s.type === 'dim' || s.type === 'eq') continue;
     if (s.parent) {
       if (ids.includes(s.parent)) continue;
       const st = doc.shapes.find((x) => x.id === s.parent);
@@ -740,4 +778,44 @@ export function releaseChild(doc, child) {
   }
 }
 
-export { neg };
+// ---- layers -----------------------------------------------------------------
+
+const parentOf = (doc, s) => (s.parent ? doc.shapes.find((x) => x.id === s.parent) : null);
+export const isHidden = (doc, s) => !!(s.hidden || parentOf(doc, s)?.hidden);
+export const isLocked = (doc, s) => !!(s.locked || parentOf(doc, s)?.locked);
+
+// Drawing order is document order. A stack moves together with its cells.
+function blocks(doc) {
+  const out = [];
+  const byHead = new Map();
+  for (const s of doc.shapes) if (!s.parent) { const b = [s]; out.push(b); byHead.set(s.id, b); }
+  for (const s of doc.shapes) if (s.parent) (byHead.get(s.parent) || out[out.push([s]) - 1]).push(s);
+  return out;
+}
+const headOf = (doc, id) => { const s = doc.shapes.find((x) => x.id === id); return s ? s.parent || s.id : null; };
+
+// how: 'front' | 'back' | 'forward' | 'backward'
+export function reorder(doc, ids, how) {
+  const heads = new Set(ids.map((id) => headOf(doc, id)));
+  let bl = blocks(doc);
+  const on = (b) => heads.has(b[0].id);
+  if (how === 'front') bl = [...bl.filter((b) => !on(b)), ...bl.filter(on)];
+  else if (how === 'back') bl = [...bl.filter(on), ...bl.filter((b) => !on(b))];
+  else if (how === 'forward') {
+    for (let i = bl.length - 2; i >= 0; i--) if (on(bl[i]) && !on(bl[i + 1])) [bl[i], bl[i + 1]] = [bl[i + 1], bl[i]];
+  } else {
+    for (let i = 1; i < bl.length; i++) if (on(bl[i]) && !on(bl[i - 1])) [bl[i], bl[i - 1]] = [bl[i - 1], bl[i]];
+  }
+  doc.shapes = bl.flat();
+}
+
+// Move one object (with its cells) to just in front of / behind another.
+export function moveLayer(doc, id, targetId, inFront) {
+  const a = headOf(doc, id), t = headOf(doc, targetId);
+  if (!a || !t || a === t) return;
+  const bl = blocks(doc);
+  const block = bl.splice(bl.findIndex((b) => b[0].id === a), 1)[0];
+  const at = bl.findIndex((b) => b[0].id === t);
+  bl.splice(inFront ? at + 1 : at, 0, block);
+  doc.shapes = bl.flat();
+}

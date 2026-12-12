@@ -160,3 +160,96 @@ test('generated formulas agree with the engine', () => {
 test('renameIdent leaves properties alone', () => {
   assert.equal(renameIdent('w + box.w*2 - w', 'w', 'width'), 'width + box.w*2 - width');
 });
+
+// ---- constraints ----
+
+const box = (doc, name, x0, w, y0 = 0, h = 40) => { const s = createShape(doc, 'rect', { x0, y0, x1: x0 + w, y1: y0 + h, name }); return s; };
+const eq = (doc, lhs, rhs, extra = {}) => Object.assign(createShape(doc, 'eq', { lhs, rhs }), extra);
+
+test('constraint: the later, numeric shape gives way', () => {
+  const doc = newDoc();
+  const a = box(doc, 'a', 10, 100), b = box(doc, 'b', 200, 60);
+  eq(doc, 'b.w', 'a.w');
+  eq(doc, 'b.x0', 'a.x1 + 12');
+  const e = new Engine(doc);
+  assert.deepEqual(e.box(a), { x0: 10, y0: 0, x1: 110, y1: 40 });
+  assert.deepEqual(e.box(b), { x0: 122, y0: 0, x1: 222, y1: 40 });
+  assert.ok(e.solution().overridden.has(`${b.id}:w`) && e.solution().overridden.has(`${b.id}:x0`));
+  assert.equal(e.errors.size, 0);
+});
+
+test('constraint: simultaneous equations (three equal boxes filling a span)', () => {
+  const doc = newDoc();
+  addVar(doc, 'L', '20'); addVar(doc, 'R', '320'); addVar(doc, 'gap', '10');
+  box(doc, 'a', 0, 50); box(doc, 'b', 70, 30); box(doc, 'c', 150, 80);
+  eq(doc, 'a.x0', 'L'); eq(doc, 'c.x1', 'R');
+  eq(doc, 'b.x0', 'a.x1 + gap'); eq(doc, 'c.x0', 'b.x1 + gap');
+  eq(doc, 'b.w', 'a.w'); eq(doc, 'c.w', 'b.w');
+  const e = new Engine(doc);
+  const w = (320 - 20 - 20) / 3;
+  for (const [n, x] of [['a', 20], ['b', 20 + w + 10], ['c', 20 + 2 * w + 20]]) {
+    const b = e.box(e.byName.get(n));
+    assert.ok(Math.abs(b.x0 - x) < 1e-9 && Math.abs(b.x1 - b.x0 - w) < 1e-9, n);
+  }
+  assert.match(generate(e, { inputs: false }).text, /const a_w = \(R - 2\*gap - L\)\/3;/);
+});
+
+test('constraint: formulas beat numbers, constraints beat formulas, conflicts are reported', () => {
+  const doc = newDoc();
+  addVar(doc, 'side', '77');
+  const a = box(doc, 'a', 0, 50), b = box(doc, 'b', 100, 60);
+  b.x.w = 'side';
+  eq(doc, 'b.w', 'a.w'); // b.w is a formula, a.w a number: a adapts
+  let e = new Engine(doc);
+  assert.equal(e.num(a, 'w'), 77);
+  const c1 = eq(doc, 'a.w', '10');
+  e = new Engine(doc);
+  assert.equal(e.num(b, 'w'), 10); // now the formula is overridden
+  assert.ok(e.solution().overridden.has(`${b.id}:w`));
+  const c2 = eq(doc, 'b.w', '99');
+  e = new Engine(doc);
+  assert.equal(e.solution().status.get(c1.id).state, 'ok');
+  assert.equal(e.solution().status.get(c2.id).state, 'conflict');
+});
+
+test('constraint: target picks what adjusts; circles and guides take part', () => {
+  const doc = newDoc();
+  const a = box(doc, 'a', 0, 50), b = box(doc, 'b', 100, 60);
+  eq(doc, 'b.w', 'a.w', { target: 'a.w' });
+  const c = createShape(doc, 'circle', { x0: 0, y0: 100, x1: 40, y1: 140, name: 'dot' });
+  const g = createShape(doc, 'vguide', { pos: 5, name: 'mid' });
+  eq(doc, 'mid.x', 'b.cx'); eq(doc, 'dot.cx', 'mid.x'); eq(doc, 'dot.d', 'a.h');
+  const e = new Engine(doc);
+  assert.equal(e.num(a, 'w'), 60);
+  assert.equal(e.num(g, 'x'), 130);
+  assert.deepEqual(e.box(c), { x0: 110, y0: 100, x1: 150, y1: 140 });
+});
+
+test('constraint: the demo card is centred in a layout cell, in every level', () => {
+  const e = new Engine(demoDoc());
+  const card = e.box(e.byName.get('card')), main = e.box(e.byName.get('main'));
+  assert.equal((card.x0 + card.x1) / 2, (main.x0 + main.x1) / 2);
+  for (const level of ['flat', 'auto', 'chain']) {
+    const code = generate(e, { level }).text;
+    const names = [...code.matchAll(/^const (\w+) =/gm)].map((m) => m[1]);
+    const v = new Function(`${code}\nreturn {${names.join(',')}};`)();
+    assert.ok(Math.abs(v.card_x - card.x0) < 1e-9 && Math.abs(v.card_y - card.y0) < 1e-9, level);
+  }
+});
+
+test('java output compiles in shape', () => {
+  const doc = demoDoc();
+  const g = createShape(doc, 'grid', { x0: 0, y0: 400, x1: 300, y1: 600, name: 'grid1' });
+  const r = createShape(doc, 'rect', { x0: 0, y0: 0, x1: 10, y1: 10, name: 'tile' });
+  r.x = { x0: 'grid1.cellX(1)', w: 'floor(grid1.cellW*0.75)' };
+  void g;
+  const e = new Engine(doc);
+  const flat = generate(e, { lang: 'java', level: 'auto' }).text;
+  assert.match(flat, /float header_w = content_w;/);
+  assert.match(flat, /java\.util\.function\.IntFunction<Float> grid1_cellX = \(i\) -> \(float\) \(/);
+  assert.match(flat, /float tile_x = grid1_cellX\.apply\(1\);/);
+  assert.match(flat, /float tile_w = \(float\) Math\.floor\(0\.75f\*grid1_cellW\);/);
+  const obj = generate(e, { lang: 'java', naming: 'object' }).text;
+  assert.match(obj, /var header = new Object\(\) \{ float x = pad, y = pad, w = content\.w, h = headerH; \};/);
+  assert.match(obj, /x = grid1\.cellX\(1\)/);
+});

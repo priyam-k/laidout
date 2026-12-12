@@ -13,6 +13,9 @@ export function demoDoc() {
       { id: 's_body', type: 'stack', name: 'body', dir: 'row', padX: '0', padY: '0', gap: 'gap', justify: 'start', align: 'stretch', children: ['s_side', 's_main'], x: { x0: 'content.x0', x1: 'content.x1' }, y: { y0: 'header.y1 + gap', y1: 'content.y1' } },
       { id: 's_side', type: 'rect', name: 'sidebar', color: 'green', parent: 's_body', basis: 'sideW', cross: '40', x: { x0: '0', w: '40' }, y: { y0: '0', h: '40' } },
       { id: 's_main', type: 'rect', name: 'main', color: 'violet', parent: 's_body', basis: '1fr', cross: '40', x: { x0: '0', w: '40' }, y: { y0: '0', h: '40' } },
+      { id: 's_card', type: 'rect', name: 'card', color: 'rose', x: { x0: '230', w: '180' }, y: { y0: '150', h: '90' } },
+      { id: 's_eq1', type: 'eq', name: 'centerX', lhs: 'card.cx', rhs: 'main.cx' },
+      { id: 's_eq2', type: 'eq', name: 'centerY', lhs: 'card.cy', rhs: 'main.cy' },
     ],
   };
 }

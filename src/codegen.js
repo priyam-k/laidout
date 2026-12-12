@@ -25,8 +25,9 @@ const CIRC_FMT = {
 const SPECIAL = { stack: ['unit', 'space', 'free'], grid: ['cellW', 'cellH', 'cols', 'rows'] };
 const GUIDE_LIKE = new Set(['vguide', 'hguide', 'gbox', 'frame', 'stack', 'grid']);
 const DEFAULT_EXPORT = { rect: true, circle: true, grid: true };
+const NEVER = new Set(['eq']);
 
-export const isExported = (s) => s.export ?? !!DEFAULT_EXPORT[s.type];
+export const isExported = (s) => !NEVER.has(s.type) && (s.export ?? !!DEFAULT_EXPORT[s.type]);
 
 const isAtom = (a) => a.t === 'num' || a.t === 'var';
 
@@ -364,6 +365,34 @@ function language(lang) {
         const parts = fields.map((f) => `${f.label}=${f.params ? `lambda ${f.params.join(', ')}: ` : ''}${f.body}`);
         const s = `${n} = SimpleNamespace(${parts.join(', ')})`;
         return s.length <= 76 ? [s] : [`${n} = SimpleNamespace(`, ...parts.map((p) => `    ${p},`), ')'];
+      },
+    };
+  }
+  if (lang === 'java') {
+    const cast = new Set(['floor', 'ceil', 'sqrt', 'pow']);
+    const call = (fn, a) => {
+      if (fn === 'clamp') return `Math.min(Math.max(${a[0]}, ${a[1]}), ${a[2]})`;
+      if (BUILTINS[fn]) return `${cast.has(fn) ? '(float) ' : ''}Math.${fn}(${a.join(', ')})`;
+      // members of an object are methods; standalone functions are lambdas
+      return fn.includes('.') ? `${fn}(${a.join(', ')})` : `${fn}.apply(${a.join(', ')})`;
+    };
+    const lambda = (p) => (p.length === 1 ? 'java.util.function.IntFunction<Float>' : p.length === 2 ? 'java.util.function.BiFunction<Integer, Integer, Float>' : null);
+    return {
+      c: '//',
+      printer: {
+        call,
+        pow: (n, go) => smallPow(n, go) ?? `(float) Math.pow(${go(n.a, 0)}, ${go(n.b, 0)})`,
+        num: (v) => (Number.isInteger(v) ? fmtNum(v) : `${fmtNum(v)}f`),
+      },
+      assign: (n, e) => `float ${n} = ${e};`,
+      func: (n, p, e) => (lambda(p) ? `${lambda(p)} ${n} = (${p.join(', ')}) -> (float) (${e});` : `// ${n}(${p.join(', ')}) = ${e}`),
+      object: (n, fields) => {
+        const data = fields.filter((f) => !f.params).map((f) => `${f.label} = ${f.body}`);
+        const fns = fields.filter((f) => f.params).map((f) => `float ${f.label}(${f.params.map((x) => `int ${x}`).join(', ')}) { return ${f.body}; }`);
+        const body = [...(data.length ? [`float ${data.join(', ')};`] : []), ...fns];
+        const one = `var ${n} = new Object() { ${body.join(' ')} };`;
+        if (one.length <= 92) return [one];
+        return [`var ${n} = new Object() {`, ...(data.length ? [`  float ${data.join(',\n      ')};`] : []), ...fns.map((f) => `  ${f}`), '};'].join('\n').split('\n');
       },
     };
   }

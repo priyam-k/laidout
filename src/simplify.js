@@ -329,3 +329,41 @@ export function splitBase(ast, pick) {
   }
   return null;
 }
+
+// Write `ast` as  sum(coef_u * u) + rest  over the unknowns picked out by
+// `isUnknown` (a predicate on variable names). Returns null when the
+// expression is not linear in them (an unknown squared, multiplied by another
+// unknown, or buried inside a function or a denominator).
+export function linearize(ast, isUnknown) {
+  const s = norm(ast, 'full');
+  const has = (a) => {
+    let hit = false;
+    const go = (n) => {
+      if (n.t === 'var' && isUnknown(n.name)) hit = true;
+      if (n.args) n.args.forEach(go);
+      if (n.t === 'neg') go(n.a);
+      if (n.t === 'bin') { go(n.a); go(n.b); }
+    };
+    go(a);
+    return hit;
+  };
+  const parts = new Map();
+  const rest = new Map();
+  for (const t of s.values()) {
+    let u = null;
+    for (const [k, { a, p }] of t.f) {
+      if (a.ast.t === 'var' && isUnknown(a.ast.name)) {
+        if (u || p !== 1) return null;
+        u = k;
+      } else if (has(a.ast)) return null;
+    }
+    if (!u) { addTerm(rest, { c: t.c, f: t.f }); continue; }
+    const f = new Map(t.f);
+    f.delete(u);
+    if (!parts.has(u)) parts.set(u, new Map());
+    addTerm(parts.get(u), { c: t.c, f });
+  }
+  const coefs = new Map();
+  for (const [u, m] of parts) if (m.size) coefs.set(u, sumToAst(m));
+  return { coefs, rest: sumToAst(rest) };
+}
