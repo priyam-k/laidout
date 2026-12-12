@@ -129,6 +129,32 @@ regardless of how they were pinned while designing; circles as `cx, cy, r` or
 `x, y, d`. Output is JavaScript, Python, Java, C or plain text, with `box_x`, `boxX`
 or `box.x` naming.
 
+**Output options** (folded under the format selectors):
+
+- **Whole pixels** rounds every exported value, and declares it `int` in Java
+  and C. Values that are already whole are left alone. Each value is rounded on
+  its own, so `x + w` of one box can differ by a pixel from the `x` of its
+  neighbour; export boxes as `x0, y0, x1, y1` if edges must meet exactly.
+- **Wrap in a function** turns the inputs into parameters (with their current
+  values as defaults where the language allows) and returns the results.
+- **Draw calls**: a template per kind of shape, such as
+  `ctx.fillRect({x}, {y}, {w}, {h});`, emitted once per shape, back to front,
+  after the formulas. Any of `{x0} {y0} {x1} {y1} {cx} {cy} {w} {h} {r} {size}
+  {name} {text}` works whatever format the formulas use.
+
+### Trying other sizes
+
+A frame whose width or height is an input variable (like the example's
+`screen`, sized `W` by `H`) has a grip at its bottom-right corner: drag it to
+scrub those variables together. A shape whose width or height comes out zero
+or negative is outlined in red on the canvas and flagged in the layers list.
+
+### Window
+
+The two side columns fold away with the buttons at the bottom left, the bar
+between the inspector and the formulas drags to share the right column, and
+`?` shows every shortcut.
+
 ## Code map
 
 | File | Role |
@@ -140,5 +166,5 @@ or `box.x` naming.
 | `src/codegen.js` | formula generation (levels, formats, languages) |
 | `src/canvas.js` | drawing, dragging, snapping, dimension tool |
 | `src/panels.js` | variables, objects, inspector, formulas, toolbar |
-| `src/ui.js` | hover tips and the context menu |
+| `src/ui.js` | hover tips, context menu, inline errors, shortcut sheet |
 | `src/store.js` | app state, undo history, local storage |

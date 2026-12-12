@@ -362,3 +362,42 @@ test('text: exported from its alignment point, with a font size', () => {
     assert.deepEqual(got, [120, 46, 16, 66], level);
   }
 });
+
+test('codegen: whole pixels, function wrapper and draw templates', () => {
+  const e = new Engine(demoDoc());
+  const base = { level: 'auto', lang: 'js', naming: 'snake', rectFmt: 'xywh' };
+  // whole pixels: every exported value is an integer, and plain sums are left alone
+  const doc = demoDoc();
+  doc.vars.find((v) => v.name === 'W').expr = '523';
+  const e2 = new Engine(doc);
+  const js = generate(e2, { ...base, round: true }).text;
+  assert.match(js, /const header_x = pad;/);
+  assert.match(js, /Math\.round\(/);
+  const vals = new Function(`${js}; return [card_x, card_y, card_w, main_w, sidebar_x];`)();
+  assert.ok(vals.every(Number.isInteger), String(vals));
+  assert.ok(Math.abs(vals[0] - e2.num(doc.shapes.find((s) => s.name === 'card'), 'x0')) <= 1);
+  assert.match(generate(e2, { ...base, lang: 'java', round: true }).text, /int card_x = Math\.round\(/);
+  assert.match(generate(e2, { ...base, lang: 'c', round: true }).text, /int card_x = \(int\) roundf\(/);
+  assert.match(generate(e2, { ...base, lang: 'py', round: true }).text, /card_x = round\(/);
+
+  // wrapper: inputs become parameters with defaults; the result is returned
+  const fn = generate(e, { ...base, wrap: true, fnName: 'ui' }).text;
+  assert.match(fn, /^function ui\(W = 520, H = 340, pad = 16/);
+  assert.doesNotMatch(fn, /const W = /);
+  const ui = new Function(`${fn}; return ui;`)();
+  assert.equal(ui().header_w, 488);
+  assert.equal(ui(620).header_w, 588);
+  assert.match(generate(e, { ...base, lang: 'py', wrap: true }).text, /^def layout\(W=520, H=340[^]*\n    return dict\(/);
+  assert.match(generate(e, { ...base, lang: 'java', wrap: true }).text, /^static void layout\(float W, float H/);
+
+  // templates: one call per shape, placeholders outside the format are derived
+  const tpl = { rect: 'fill({x0}, {y0}, {x1}, {y1}, "{name}");', circle: 'disc({cx}, {cy}, {r});', line: '', text: '' };
+  const out = generate(e, { ...base, tpl, wrap: true });
+  assert.match(out.text, /fill\(header_x, header_y, header_x \+ header_w, header_y \+ header_h, "header"\);/);
+  assert.match(out.text, /disc\(avatar_cx, avatar_cy, avatar_r\);/);
+  assert.doesNotMatch(out.text, /return/);
+  const calls = [];
+  new Function('fill', 'disc', `${out.text}; layout();`)((...a) => calls.push(a), () => {});
+  const card = e.box(e.byName.get('card'));
+  assert.deepEqual(calls.find((c) => c[4] === 'card').slice(0, 4), [card.x0, card.y0, card.x1, card.y1]);
+});

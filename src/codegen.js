@@ -11,7 +11,14 @@ import { parse, print, transform, num, mul, div, fmtNum, BUILTINS } from './expr
 import { simplify } from './simplify.js';
 import { roleOf, deriveRole, canonAnchor, FNS, isBox, isNumeric, TEXT_AX, TEXT_AY } from './model.js';
 
-export const DEFAULTS = { level: 'auto', rectFmt: 'xywh', circFmt: 'cr', lang: 'js', naming: 'snake', inputs: true };
+export const DEFAULTS = {
+  level: 'auto', rectFmt: 'xywh', circFmt: 'cr', lang: 'js', naming: 'snake', inputs: true,
+  round: false, // whole pixels: exported values are rounded (and typed int where the language has types)
+  wrap: false, fnName: 'layout', // wrap everything in a function of the inputs
+  tpl: { rect: '', circle: '', line: '', text: '' }, // one draw call per shape, e.g. "ctx.fillRect({x}, {y}, {w}, {h});"
+};
+
+export const tplKind = (s) => (['rect', 'circle', 'line', 'text'].includes(s.type) ? s.type : null);
 
 const RECT_FMT = {
   xywh: [['x0', 'x'], ['y0', 'y'], ['w', 'w'], ['h', 'h']],
@@ -230,6 +237,27 @@ function build(engine, o) {
     if (s.type === 'grid' && s.export === true) for (const [a] of format(s)) { try { formula(s, a); } catch { /* cycle */ } needed.add(ikey(s, a)); }
   }
 
+  // ---- draw templates: what each {placeholder} stands for ----
+  const tplOf = (s) => (isExported(s) && tplKind(s) ? (o.tpl?.[tplKind(s)] || '').trim() : '');
+  const tplKey = (s, k) => `tpl:${s.id}:${k}`;
+  for (const s of doc.shapes) {
+    const t = tplOf(s);
+    if (!t) continue;
+    for (const [, k] of t.matchAll(/\{(\w+)\}/g)) {
+      if (k === 'name' || k === 'text') continue;
+      const a = format(s).find(([, label]) => label === k)?.[0] ?? canonAnchor(s, k);
+      if (!a) continue;
+      try {
+        compute(tplKey(s, k), () => {
+          if (format(s).some(([x]) => x === a)) return itemSym(s, a);
+          if (s.type !== 'text') { try { return express(s, a); } catch (e) { if (e instanceof Cycle) throw e; } }
+          return resolve(engine.def(s, a), { self: s, params: [], depth: 0 });
+        });
+        needed.add(tplKey(s, k));
+      } catch { /* circular: the placeholder is left as written */ }
+    }
+  }
+
   // ---- order: entities in document order, dependencies first ----
   const entities = [];
   for (const v of doc.vars) if (needed.has('var:' + v.name)) entities.push({ kind: 'var', v, keys: ['var:' + v.name] });
@@ -281,8 +309,27 @@ function build(engine, o) {
 
   const usedInputs = new Set();
   for (const k of needed) for (const d of formulas.get(k)?.deps || []) if (d.startsWith('in:')) usedInputs.add(d.slice(3));
-  if (o.inputs) {
-    const ins = doc.vars.filter((v) => !v.params?.length && isNumeric(v.expr));
+  const ins = doc.vars.filter((v) => !v.params?.length && isNumeric(v.expr));
+  // Whole pixels: is this expression already a whole number?
+  const intNames = new Set();
+  const wholeFns = new Set(['floor', 'ceil', 'round']), passFns = new Set(['min', 'max', 'abs', 'clamp']);
+  const fractional = (n) => {
+    if (n.t === 'num') return !Number.isInteger(n.v);
+    if (n.t === 'var') {
+      const v = engine.vars.get(n.name);
+      // inputs are declared float where the language has types
+      if (v && isNumeric(v.expr) && !v.params?.length) return !!L.typed || !(Number.isInteger(parseFloat(v.expr)) && Number.isInteger(v.step ?? 1));
+      return !intNames.has(n.name);
+    }
+    if (n.t === 'neg') return fractional(n.a);
+    if (n.t === 'bin') return n.op === '/' || fractional(n.a) || fractional(n.b);
+    if (n.t === 'call') return wholeFns.has(n.fn) ? false : passFns.has(n.fn) ? n.args.some(fractional) : true;
+    return true;
+  };
+  const whole = (ast, body) => (fractional(ast) ? L.round(body) : body);
+  const returns = [];
+
+  if (o.inputs && !o.wrap) {
     if (ins.length) {
       lines.push({ text: `${L.c} inputs`, kind: 'comment' });
       for (const v of ins) lines.push({ text: L.assign(v.name, P(simplify(parse(v.expr)))), kind: 'input', varName: v.name, unused: !usedInputs.has(v.name) });
@@ -309,18 +356,56 @@ function build(engine, o) {
       return { anchor, label: labelOf(s, anchor), f, fn: FNS[s.type]?.[anchor] };
     });
     const asObject = o.naming === 'object' && !groupCycle && items.some((it) => it.label);
+    const px = o.round && isExported(s);
     if (asObject) {
-      const fields = items.filter((it) => !it.f.err).map((it) => ({ label: it.label, params: it.fn, body: P(it.f.ast) }));
+      const fields = items.filter((it) => !it.f.err).map((it) => ({ label: it.label, params: it.fn, body: px ? whole(it.f.ast, P(it.f.ast)) : P(it.f.ast) }));
+      if (px) for (const it of items) intNames.add(`${s.name}.${it.label}`);
+      if (isExported(s)) returns.push(s.name);
       for (const it of items) if (it.f.err) lines.push({ text: `${L.c} ${s.name}.${it.label}: ${it.f.err}`, shape: s.id });
       for (const text of L.object(s.name, fields, s.type)) lines.push({ text, shape: s.id });
       continue;
     }
     for (const it of items) {
       const name = symName(s, it.label);
+      const body = it.f.err ? '' : P(it.f.ast);
       const text = it.f.err ? `${L.c} ${name}: ${it.f.err}`
-        : it.fn ? L.func(name, it.fn, P(it.f.ast)) : L.assign(name, P(it.f.ast));
+        : it.fn ? L.func(name, it.fn, px ? whole(it.f.ast, body) : body)
+        : px ? (L.typed ? L.assignInt(name, whole(it.f.ast, body)) : L.assign(name, whole(it.f.ast, body)))
+        : L.assign(name, body);
+      if (px) intNames.add(name);
+      if (!it.f.err && isExported(s)) returns.push(name);
       lines.push({ text, shape: s.id });
     }
+  }
+
+  // ---- draw calls, back to front ----
+  let drew = false;
+  for (const s of doc.shapes) {
+    const t = tplOf(s);
+    if (!t) continue;
+    if (!drew) { blank(); lines.push({ text: `${L.c} draw`, kind: 'comment' }); drew = true; }
+    const text = t.replace(/\{(\w+)\}/g, (m, k) => {
+      if (k === 'name') return s.name;
+      if (k === 'text') return JSON.stringify(s.text ?? '');
+      const f = formulas.get(tplKey(s, k));
+      if (!f || f.err) return m;
+      const body = P(f.ast);
+      return o.round && fractional(f.ast) ? L.round(body) : body;
+    });
+    lines.push({ text, shape: s.id });
+  }
+
+  if (o.wrap) {
+    const params = ins.filter((v) => usedInputs.has(v.name)).map((v) => ({ name: v.name, value: P(simplify(parse(v.expr))) }));
+    while (lines.length && lines[lines.length - 1].text === '') lines.pop();
+    const { open, close, ret, pad } = L.wrap(/^[A-Za-z_]\w*$/.test(o.fnName || '') ? o.fnName : 'layout', params);
+    for (const l of lines) if (l.text) l.text = pad + l.text.replace(/\n/g, `\n${pad}`);
+    lines.unshift({ text: open });
+    if (!drew && ret && returns.length) {
+      const one = ret(returns);
+      lines.push(...(pad.length + one.length <= 92 ? [one] : ret(returns, pad).split('\n')).map((text, i) => ({ text: (i ? '' : pad) + text })));
+    }
+    if (close) lines.push({ text: close });
   }
   while (lines.length && lines[lines.length - 1].text === '') lines.pop();
   return { lines, groupCycle };
@@ -350,6 +435,11 @@ function language(lang) {
     const m = { min: 'Math.min', max: 'Math.max', abs: 'Math.abs', floor: 'Math.floor', ceil: 'Math.ceil', round: 'Math.round', sqrt: 'Math.sqrt', pow: 'Math.pow' };
     return {
       c: '//',
+      round: (e) => `Math.round(${e})`,
+      wrap: (n, ps) => ({
+        open: `function ${n}(${ps.map((p) => `${p.name} = ${p.value}`).join(', ')}) {`, close: '}', pad: '  ',
+        ret: (names, pad) => (pad ? `return {\n${names.map((x) => `${pad}  ${x},`).join('\n')}\n${pad}};` : `return { ${names.join(', ')} };`),
+      }),
       printer: { call: (fn, a) => expandClamp(fn, a, m), pow: smallPow, powOp: '**' },
       assign: (n, e) => `const ${n} = ${e};`,
       func: (n, p, e) => `const ${n} = (${p.join(', ')}) => ${e};`,
@@ -364,6 +454,11 @@ function language(lang) {
     const m = { floor: 'math.floor', ceil: 'math.ceil', sqrt: 'math.sqrt' };
     return {
       c: '#',
+      round: (e) => `round(${e})`,
+      wrap: (n, ps) => ({
+        open: `def ${n}(${ps.map((p) => `${p.name}=${p.value}`).join(', ')}):`, close: '', pad: '    ',
+        ret: (names, pad) => (pad ? `return dict(\n${names.map((x) => `${pad}    ${x}=${x},`).join('\n')}\n${pad})` : `return dict(${names.map((x) => `${x}=${x}`).join(', ')})`),
+      }),
       printer: { call: (fn, a) => expandClamp(fn, a, { min: 'min', max: 'max', ...m }), pow: smallPow, powOp: '**' },
       assign: (n, e) => `${n} = ${e}`,
       func: (n, p, e) => `def ${n}(${p.join(', ')}): return ${e}`,
@@ -385,6 +480,10 @@ function language(lang) {
     const lambda = (p) => (p.length === 1 ? 'java.util.function.IntFunction<Float>' : p.length === 2 ? 'java.util.function.BiFunction<Integer, Integer, Float>' : null);
     return {
       c: '//',
+      typed: true,
+      round: (e) => `Math.round(${e})`,
+      assignInt: (n, e) => `int ${n} = ${e};`,
+      wrap: (n, ps) => ({ open: `static void ${n}(${ps.map((p) => `float ${p.name}`).join(', ')}) {`, close: '}', pad: '  ', ret: null }),
       printer: {
         call,
         pow: (n, go) => smallPow(n, go) ?? `(float) Math.pow(${go(n.a, 0)}, ${go(n.b, 0)})`,
@@ -406,6 +505,10 @@ function language(lang) {
     const m = { min: 'fminf', max: 'fmaxf', abs: 'fabsf', floor: 'floorf', ceil: 'ceilf', round: 'roundf', sqrt: 'sqrtf', pow: 'powf' };
     return {
       c: '//',
+      typed: true,
+      round: (e) => `(int) roundf(${e})`,
+      assignInt: (n, e) => `int ${n} = ${e};`,
+      wrap: (n, ps) => ({ open: `static void ${n}(${ps.map((p) => `float ${p.name}`).join(', ')}) {`, close: '}', pad: '  ', ret: null }),
       printer: {
         call: (fn, a) => expandClamp(fn, a, m),
         pow: (n, go) => smallPow(n, go) ?? `powf(${go(n.a, 0)}, ${go(n.b, 0)})`,
@@ -425,6 +528,8 @@ function language(lang) {
   }
   return {
     c: '#',
+    round: (e) => `round(${e})`,
+    wrap: (n, ps) => ({ open: `${n}(${ps.map((p) => p.name).join(', ')}):`, close: '', pad: '  ', ret: null }),
     printer: {},
     assign: (n, e) => `${n} = ${e}`,
     func: (n, p, e) => `${n}(${p.join(', ')}) = ${e}`,

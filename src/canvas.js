@@ -5,7 +5,7 @@ import {
   Engine, isBox, isGuide, hasBox, roleOf, AXES, createShape, addChild, setAnchor, canSet,
   adjustExpr, deleteShapes, duplicateShapes, frWeight, isNumeric, canonAnchor, isHidden, isLocked, reorder, pasteShapes, isFree, setFree, freeAll, validateName, renameEntity,
 } from './model.js';
-import { openMenu, showTip, hideTip, MOD } from './ui.js';
+import { openMenu, showTip, hideTip, MOD, toggleSheet } from './ui.js';
 import { parse, print, fmtNum, neg, walk } from './expr.js';
 import { simplify, splitBase, cost } from './simplify.js';
 
@@ -13,6 +13,7 @@ let host, svg, editor;
 let gesture = null;
 let hover = null; // dimension-tool candidates under the cursor
 let hoverId = null;
+let hoverEq = null; // constraint badge under the cursor
 let dimA = null;
 let snapViz = [];
 let note = null; // short message shown next to the cursor
@@ -78,8 +79,9 @@ export function fitView() {
     bb = bb ? { x0: Math.min(bb.x0, b.x0), y0: Math.min(bb.y0, b.y0), x1: Math.max(bb.x1, b.x1), y1: Math.max(bb.y1, b.y1) } : { ...b };
   }
   const W = host.clientWidth, H = host.clientHeight;
-  const wide = W > 900;
-  const area = { l: wide ? 310 : 30, r: W - (wide ? 370 : 30), t: 90, b: H - 70 };
+  // the part of the canvas the open side panels leave visible
+  const area = { l: S.hideLeft ? 30 : 310, r: W - (S.hideRight ? 30 : 380), t: 90, b: H - 70 };
+  if (area.r - area.l < 160) { area.l = 30; area.r = W - 30; }
   if (!bb) { S.view = { x: area.l + 40, y: area.t + 30, z: 1 }; emit('view'); return; }
   const w = Math.max(1, bb.x1 - bb.x0), h = Math.max(1, bb.y1 - bb.y0);
   const z = Math.min(1.5, Math.max(0.1, Math.min((area.r - area.l - 60) / w, (area.b - area.t - 60) / h)));
@@ -276,9 +278,10 @@ export function draw() {
 
   // origin
   const ox = Math.round(X(0)) + 0.5, oy = Math.round(Y(0)) + 0.5;
-  P.push(line(ox, 0, ox, H, 'axis'), line(0, oy, W, oy, 'axis'), text(ox + 5, oy - 5, '0,0', 'axis-label'));
+  P.push(line(ox, 0, ox, H, 'axis'), line(0, oy, W, oy, 'axis'), text(ox - 5, oy - 5, '0,0', 'axis-label', 'end'));
 
   const sel = S.sel;
+  const over = []; // drawn above every shape: warnings and grips
   const errored = (s) => E.errors.has(s.id);
   const rectOf = (b) => `x="${X(b.x0)}" y="${Y(b.y0)}" width="${Math.max(0, (b.x1 - b.x0) * z)}" height="${Math.max(0, (b.y1 - b.y0) * z)}"`;
 
@@ -303,6 +306,19 @@ export function draw() {
     const b = E.box(s);
     if (!b) continue;
     const w = (b.x1 - b.x0) * z, h = (b.y1 - b.y0) * z;
+    if (isCollapsed(s)) {
+      const rw = E.num(s, 'w'), rh = E.num(s, 'h');
+      const why = [rw <= 0 ? `w = ${nice(rw)}` : '', rh <= 0 ? `h = ${nice(rh)}` : ''].filter(Boolean).join(', ');
+      over.push(`<rect x="${X(b.x0) - 3}" y="${Y(b.y0) - 3}" width="${w + 6}" height="${h + 6}" rx="3" class="collapsed"/>`, pill(X((b.x0 + b.x1) / 2), Y(b.y0) - 14, `${s.name} collapsed: ${why}`, 'warn-pill'));
+    }
+    if (s.type === 'frame' && !s.hidden && S.tool === 'select') {
+      const vx = sizeVar(s, 'x'), vy = sizeVar(s, 'y');
+      if (vx || vy) {
+        const gx = X(b.x1), gy = Y(b.y1);
+        over.push(`<g class="grip"><title>Drag to change ${[vx?.name, vy?.name].filter(Boolean).join(' and ')}</title><rect x="${gx - 4}" y="${gy - 4}" width="16" height="16" fill="transparent"/><path d="M${gx + 10} ${gy + 1}V${gy + 10}H${gx + 1}M${gx + 6} ${gy + 3}V${gy + 6}H${gx + 3}"/></g>`);
+        hits.push({ kind: 'grip', id: s.id, rect: { x: gx - 4, y: gy - 4, w: 16, h: 16 } });
+      }
+    }
     const fm = freeMark(s);
     if (fm) P.push(`<g class="free-mark"><rect x="${X(b.x1) - fm.length * 11 - 7}" y="${Y(b.y1) + 4}" width="${fm.length * 11 + 7}" height="15" rx="4"/>${text(X(b.x1) - 3, Y(b.y1) + 15.500, fm, '', 'end')}</g>`);
     const hov = hoverId === s.id && !sel.has(s.id) ? ' hover' : '';
@@ -356,6 +372,8 @@ export function draw() {
     if (w > s.name.length * 6.2 + 12 && h > 20) P.push(text(X(b.x0) + 6, Y(b.y0) + 15, s.name, `name c-${s.color || 'slate'}`));
   }
 
+  P.push(...over);
+
   // dimensions
   for (const d of S.doc.shapes) {
     if (d.type !== 'dim' || d.hidden) continue;
@@ -376,13 +394,20 @@ export function draw() {
     const key = `${Math.round(X(wx) / 12)},${Math.round(Y(wy) / 12)}`;
     const n = taken.get(key) || 0;
     taken.set(key, n + 1);
-    const bx = Math.round(X(wx)) - 9 + n * 21, by = Math.round(Y(wy)) - 9;
+    const bx = Math.round(X(wx)) - 9 + n * 27, by = Math.round(Y(wy)) - 9;
     const st = E.solution().status.get(c.id)?.state || 'error';
     const bad = st === 'conflict' || st === 'error';
     const on = sel.has(c.id);
     if (on) for (const b of boxes) P.push(`<rect ${rectOf(b)} class="eq-ref"/>`);
-    P.push(`<g class="eq-badge${bad ? ' bad' : ''}${on ? ' on' : ''}"><title>${esc(`${c.lhs} = ${c.rhs}`)}</title><rect x="${bx}" y="${by}" width="18" height="18" rx="5"/>${text(bx + 9, by + 13, bad ? '!' : '=', '', 'middle')}</g>`);
-    hits.push({ kind: 'eq', id: c.id, rect: { x: bx, y: by, w: 18, h: 18 } });
+    // which direction it constrains, and whether it concerns what is in focus
+    const related = eqShapes(c);
+    const axes = new Set();
+    for (const src of [c.lhs, c.rhs]) { try { walk(parse(src), (n) => { const t = n.t === 'ref' && E.byName.get(n.obj); const a = t && canonAnchor(t, n.prop); const r = a && (isGuide(t) ? { axis: t.type === 'vguide' ? 'x' : 'y' } : roleOf(a)); if (r) axes.add(r.axis); }); } catch { /* invalid */ } }
+    const dir = axes.size === 1 ? [...axes][0] : '';
+    const quiet = !on && !bad && !related.some((t) => sel.has(t.id) || hoverId === t.id) && hoverEq !== c.id;
+    const bw = dir ? 24 : 18;
+    P.push(`<g class="eq-badge${bad ? ' bad' : ''}${on ? ' on' : ''}${quiet ? ' quiet' : ''}"><rect x="${bx}" y="${by}" width="${bw}" height="18" rx="5"/>${text(bx + bw / 2, by + 13, bad ? '!' : `=${dir}`, '', 'middle')}</g>`);
+    hits.push({ kind: 'eq', id: c.id, rect: { x: bx, y: by, w: bw, h: 18 } });
   }
 
   // selection
@@ -517,6 +542,22 @@ function hitList(p, withLocked = false) {
   return [...top, ...mid, ...deep.map((d) => d.s)];
 }
 const hitShape = (p) => hitList(p)[0] || null;
+
+// A shape whose width or height has come out zero or negative at the current
+// values (lines may be flat; that is what they are).
+export function isCollapsed(s) {
+  if (!s || s.type === 'line' || s.type === 'dim' || s.type === 'eq' || isGuide(s) || !hasBox(s)) return false;
+  const w = S.engine.num(s, 'w'), h = S.engine.num(s, 'h');
+  return (Number.isFinite(w) && w <= 0) || (Number.isFinite(h) && h <= 0);
+}
+
+// The input variable that is a frame's whole width or height, if any: its
+// corner grip scrubs those variables to try other screen sizes.
+function sizeVar(s, axis) {
+  const src = s[axis]?.[AXES[axis].size];
+  const v = typeof src === 'string' && S.doc.vars.find((x) => x.name === src.trim());
+  return v && !v.params?.length && isNumeric(v.expr) ? v : null;
+}
 
 // End points of a line, given its box.
 const lineEnds = (s, b) => (s.flip ? [{ x: b.x0, y: b.y1 }, { x: b.x1, y: b.y0 }] : [{ x: b.x0, y: b.y0 }, { x: b.x1, y: b.y1 }]);
@@ -873,6 +914,14 @@ function onDown(ev) {
     const lab = hits.find((h) => h.kind === 'ann' && !h.line && inRect(sp, h.rect));
     if (lab) { ev.preventDefault(); editAnnotation(lab); return; }
     const hnd = handleAt(sp);
+    const grip = !hnd && hits.find((h) => h.kind === 'grip' && inRect(sp, h.rect));
+    if (grip) {
+      const f = shapeOf(grip.id);
+      const vx = sizeVar(f, 'x'), vy = sizeVar(f, 'y');
+      gesture = { type: 'vargrip', start: p, vx: vx && { id: vx.id, base: parseFloat(vx.expr) }, vy: vy && { id: vy.id, base: parseFloat(vy.expr) }, moved: false };
+      cursor('nwse-resize');
+      return;
+    }
     if (hnd) {
       const s = shapeOf([...S.sel][0]);
       gesture = { type: 'resize', start: p, id: s.id, base: structuredClone(s), box: S.engine.box(s), hx: hnd.hx, hy: hnd.hy, moved: false, snap: {} };
@@ -952,6 +1001,8 @@ function onMove(ev) {
         const st = S.engine.solution().status.get(c.id);
         showTip(`${c.lhs} = ${c.rhs}${st && st.state !== 'ok' ? ` · ${st.msg}` : ''}`, ev.clientX, ev.clientY);
       } else hideTip();
+      if ((c?.id || null) !== hoverEq) { hoverEq = c?.id || null; draw(); }
+      if (!hnd && !lab && hits.some((h) => h.kind === 'grip' && inRect(sp, h.rect))) cursor('nwse-resize');
     }
     return;
   }
@@ -964,6 +1015,19 @@ function onMove(ev) {
   const dx = p.x - g.start?.x, dy = p.y - g.start?.y;
   const far = () => Math.hypot(dx, dy) * S.view.z > 3;
 
+  if (g.type === 'vargrip') {
+    if (!g.moved) { if (!far()) return; g.moved = true; checkpoint(); }
+    const parts = [];
+    for (const [gv, d] of [[g.vx, dx], [g.vy, dy]]) {
+      const v = gv && S.doc.vars.find((x) => x.id === gv.id);
+      if (!v) continue;
+      v.expr = fmtNum(Math.max(1, Math.round(gv.base + d)), 3);
+      parts.push(`${v.name} ${v.expr}`);
+    }
+    note = parts.join(' × ');
+    emit('doc');
+    return;
+  }
   if (g.type === 'move') {
     if (!g.moved) {
       if (!far()) return;
@@ -1129,6 +1193,7 @@ function onUp(ev) {
   const sp = evPos(ev);
   const p = toWorld(sp.x, sp.y);
 
+  if (g.type === 'vargrip') { emit('doc'); return; }
   if (g.type === 'move' && g.moved) {
     if (g.ids.length === 1 && g.probe) attachAfter(g, g.ids[0], 'size');
     emit('doc');
@@ -1351,6 +1416,15 @@ function menuFor(p) {
   const allLocked = items.every((s) => s.locked), allHidden = items.every((s) => s.hidden);
   const flip = (key, on) => () => { checkpoint(); for (const id of S.sel) { const s = shapeOf(id); if (on) s[key] = true; else delete s[key]; } emit('doc'); };
   const copyable = items.some((s) => s.type !== 'eq' || items.length > 1);
+  if (items.every((s) => s.type === 'eq')) {
+    // an equation has no place in the drawing order and nothing to lock or hide
+    return [
+      { label: 'Rename', key: 'F2', disabled: !one, run: renameSelection },
+      { label: 'Duplicate', key: `${MOD}D`, run: duplicateSelection },
+      null,
+      { label: 'Delete', key: '⌫', danger: true, run: deleteSelection },
+    ];
+  }
   return [
     one?.type === 'dim' ? { label: 'Set distance…', run: () => editDim(one.id) } : undefined,
     one?.type === 'dim' ? null : undefined,
@@ -1448,11 +1522,12 @@ function onKey(e) {
     return;
   }
   if (k === 'l' && S.sel.size) { toggleLock(); return; }
+  if (e.key === '?') { toggleSheet(); return; }
   if (e.key === 'F2' && S.sel.size === 1) { e.preventDefault(); renameSelection(); return; }
   if (TOOL_KEYS[k]) { dimA = null; setTool(TOOL_KEYS[k]); }
 }
 
 export function resetTransient() {
-  dimA = null; hover = null; hoverId = null;
+  dimA = null; hover = null; hoverId = null; hoverEq = null;
   cursor();
 }

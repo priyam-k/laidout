@@ -155,3 +155,85 @@ export function openMenu(x, y, items) {
 }
 
 export const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+
+// ---- inline errors ---------------------------------------------------------------
+//
+// While a field with a problem has focus, say what the problem is right under
+// it (fields mark themselves with the class `bad` and put the reason in `title`).
+
+let errEl = null;
+function syncError() {
+  const a = document.activeElement;
+  const msg = a && a.matches?.('input.bad') && (a.dataset.tip || a.title);
+  if (!msg) { errEl.hidden = true; return; }
+  errEl.textContent = msg;
+  errEl.hidden = false;
+  const r = a.getBoundingClientRect();
+  const w = errEl.offsetWidth, h = errEl.offsetHeight;
+  errEl.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.left))}px`;
+  errEl.style.top = `${r.bottom + 4 + h > window.innerHeight - 8 ? r.top - h - 4 : r.bottom + 4}px`;
+}
+export function initErrors() {
+  errEl = el('div', 'field-error');
+  errEl.hidden = true;
+  errEl.setAttribute('role', 'alert');
+  document.body.append(errEl);
+  const later = () => setTimeout(syncError, 0);
+  for (const type of ['input', 'focusin', 'focusout', 'keyup', 'scroll']) document.addEventListener(type, later, true);
+}
+
+// ---- overflow shadows -----------------------------------------------------------
+//
+// Mark scrollable cards with can-up / can-down so the stylesheet can fade the
+// edge that hides more content.
+
+export function watchOverflow(node) {
+  const update = () => {
+    node.classList.toggle('can-up', node.scrollTop > 2);
+    node.classList.toggle('can-down', node.scrollHeight - node.clientHeight - node.scrollTop > 2);
+  };
+  node.addEventListener('scroll', update, { passive: true });
+  new ResizeObserver(update).observe(node);
+  new MutationObserver(update).observe(node, { childList: true, subtree: true });
+  update();
+}
+
+// ---- shortcut sheet --------------------------------------------------------------
+
+const SHEET = [
+  ['Tools', [['V', 'Select'], ['R', 'Rectangle'], ['C', 'Circle'], ['N', 'Line'], ['A', 'Text'], ['F', 'Frame'], ['B', 'Guide box'], ['G / H', 'Vertical / horizontal guide'], ['D', 'Dimension'], ['S', 'Stack'], ['T', 'Grid']]],
+  ['Objects', [['L', 'Lock or unlock'], ['F2', 'Rename'], ['[  ]', 'Send backward / bring forward'], ['⇧[  ⇧]', 'Send to back / bring to front'], ['Arrows', 'Nudge (⇧ for 10)'], ['⌫', 'Delete'], ['MOD C X V D', 'Copy, cut, paste, duplicate'], ['MOD Z', 'Undo (⇧ to redo)']]],
+  ['Mouse', [['Alt-drag', 'Free a fixed shape and move it'], ['MOD -drag', 'Move or draw without snapping'], ['MOD -click', 'Select what is underneath'], ['⇧-drag', 'Keep a new line straight'], ['Double-click', 'Rename, or edit a text or dimension'], ['Right-click', 'Menu'], ['Space-drag', 'Pan'], ['MOD -scroll', 'Zoom']]],
+];
+let sheet = null;
+const sheetOutside = (e) => { if (sheet && !sheet.contains(e.target) && !e.target.closest?.('[data-sheet-toggle]')) toggleSheet(false); };
+const sheetKey = (e) => { if (e.key === 'Escape') toggleSheet(false); };
+export function toggleSheet(show = !sheet) {
+  if (!show) {
+    if (!sheet) return;
+    sheet.remove();
+    sheet = null;
+    document.removeEventListener('pointerdown', sheetOutside, true);
+    document.removeEventListener('keydown', sheetKey, true);
+    return;
+  }
+  if (sheet) return;
+  sheet = el('div', 'sheet card');
+  sheet.setAttribute('role', 'dialog');
+  sheet.setAttribute('aria-label', 'Keyboard shortcuts');
+  const mod = MOD === '⌘' ? '⌘' : 'Ctrl';
+  for (const [title, rows] of SHEET) {
+    const col = el('div', 'sheet-col');
+    col.append(el('h3', '', title));
+    for (const [keys, what] of rows) {
+      const r = el('div', 'sheet-row');
+      r.append(el('kbd', '', keys.replace('MOD ', mod + (mod === '⌘' ? '' : '+')).replace('+-', '-')), el('span', '', what));
+      col.append(r);
+    }
+    sheet.append(col);
+  }
+  document.body.append(sheet);
+  document.addEventListener('pointerdown', sheetOutside, true);
+  document.addEventListener('keydown', sheetKey, true);
+}
+

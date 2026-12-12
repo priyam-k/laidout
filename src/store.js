@@ -22,6 +22,11 @@ export const S = {
   attach: ui.attach ?? true,
   theme: ui.theme || null,
   opts: { ...DEFAULTS, ...(ui.opts || {}) },
+  // panels: a side can be folded away; on a narrow window both start folded
+  hideLeft: ui.hideLeft ?? (typeof window !== 'undefined' && window.innerWidth < 900),
+  hideRight: ui.hideRight ?? (typeof window !== 'undefined' && window.innerWidth < 900),
+  compactVars: !!ui.compactVars,
+  inspH: ui.inspH || null, // inspector height in px once the splitter has been dragged
 };
 S.engine = new Engine(S.doc);
 
@@ -37,7 +42,7 @@ export function emit(kind = 'doc') {
     try { localStorage.setItem(DOC_KEY, JSON.stringify(S.doc)); } catch { /* storage full or blocked */ }
   }
   if (kind === 'ui') {
-    try { localStorage.setItem(UI_KEY, JSON.stringify({ attach: S.attach, theme: S.theme, opts: S.opts })); } catch { /* ignore */ }
+    try { localStorage.setItem(UI_KEY, JSON.stringify({ attach: S.attach, theme: S.theme, opts: S.opts, hideLeft: S.hideLeft, hideRight: S.hideRight, compactVars: S.compactVars, inspH: S.inspH })); } catch { /* ignore */ }
   }
   subs.forEach((f) => f(kind));
 }

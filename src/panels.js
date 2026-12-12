@@ -11,10 +11,11 @@ import {
   wrapInStack, newDoc, createShape, moveLayer, isFree, setFree, pinSrc,
 } from './model.js';
 import { BUILTINS, fmtNum, isIdent } from './expr.js';
-import { generate, isExported } from './codegen.js';
+import { generate, isExported, DEFAULTS } from './codegen.js';
 import { icon, TYPE_ICON } from './icons.js';
 import { demoDoc } from './examples.js';
-import { zoomBy, fitView, deleteSelection, duplicateSelection, applyDim, dimLabel, COLORS, toggleLock, arrange, eqShapes, openObjectMenu } from './canvas.js';
+import { zoomBy, fitView, deleteSelection, duplicateSelection, applyDim, dimLabel, COLORS, toggleLock, arrange, eqShapes, openObjectMenu, isCollapsed } from './canvas.js';
+import { toggleSheet, watchOverflow } from './ui.js';
 
 const nice = (v) => (Number.isFinite(v) ? fmtNum(v, 2) : '—');
 const shapeOf = (id) => S.engine.byId.get(id);
@@ -212,15 +213,19 @@ function selectBox(B, options, get, set) {
 function nameField(B, get, commit, cls = '') {
   const el = h('input', { class: `name-input ${cls}`, spellcheck: 'false', autocomplete: 'off' });
   const sync = () => { if (document.activeElement !== el) { el.value = get() ?? ''; el.classList.remove('bad'); el.title = ''; } };
-  el.addEventListener('keydown', (e) => { if (e.key === 'Enter') el.blur(); if (e.key === 'Escape') { el.value = get(); el.blur(); } });
-  el.addEventListener('blur', () => {
+  // Enter with a bad name keeps the field open so the reason can be read
+  // (it shows under the field); leaving the field gives the name up.
+  const tryCommit = () => {
     const v = el.value.trim();
-    if (v !== get()) {
-      const err = commit(v);
-      if (err) { el.classList.add('bad'); el.title = err; setTimeout(sync, 1400); return; }
-    }
-    sync();
+    const err = v !== get() ? commit(v) : null;
+    el.classList.toggle('bad', !!err);
+    el.title = err || '';
+    return !err;
+  };
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { if (tryCommit()) el.blur(); } else if (e.key === 'Escape') { el.value = get(); el.blur(); } else { el.classList.remove('bad'); el.title = ''; }
   });
+  el.addEventListener('blur', () => { tryCommit(); sync(); });
   B.push(sync);
   sync();
   return el;
@@ -261,6 +266,16 @@ function renameVar(id, text) {
   if (params.length) v.params = params; else delete v.params;
   emit('doc');
   return null;
+}
+
+function compactBtn(B) {
+  const b = iconBtn('sliders', 'Hide sliders', () => { S.compactVars = !S.compactVars; emit('ui'); });
+  B.push(() => {
+    b.classList.toggle('on', !S.compactVars);
+    b.title = S.compactVars ? 'Show sliders' : 'Hide sliders (more room for layers)';
+    document.getElementById('vars').classList.toggle('compact', S.compactVars);
+  });
+  return b;
 }
 
 function buildVars(B) {
@@ -317,7 +332,7 @@ function buildVars(B) {
     );
   });
   return [
-    h('div', { class: 'panel-head' }, h('h2', {}, 'Variables'), iconBtn('plus', 'Add variable', () => { checkpoint(); addVar(S.doc, 'v1', '10'); emit('doc'); })),
+    h('div', { class: 'panel-head' }, h('h2', {}, 'Variables'), h('span', { class: 'head-actions' }, compactBtn(B), iconBtn('plus', 'Add variable', () => { checkpoint(); addVar(S.doc, 'v1', '10'); emit('doc'); }))),
     h('div', { class: 'var-list' }, list.length ? list : h('p', { class: 'empty' }, 'Add a variable, then use its name in any field.')),
   ];
 }
@@ -375,7 +390,7 @@ function buildObjects(B) {
       eye.classList.toggle('on', !!s.hidden);
       eye.title = s.hidden ? 'Hidden. Click to show' : 'Hide';
       if (note) note.textContent = `${s.lhs} = ${s.rhs}`;
-      const err = S.engine.errors.get(id);
+      const err = S.engine.errors.get(id) || (isCollapsed(s) ? 'Collapsed: its width or height is zero or negative at the current values' : '');
       warn.hidden = !err;
       warn.title = err || '';
     });
@@ -735,6 +750,37 @@ function highlight(line, inputs) {
   });
 }
 
+// Less-used output settings, folded away by default.
+let outputOpen = false;
+function outputOptions(B, set) {
+  const check = (key, label, title) => {
+    const box = h('input', { type: 'checkbox', onchange: () => set(key)(box.checked) });
+    B.push(() => { box.checked = !!S.opts[key]; });
+    return h('label', { class: 'check', title }, box, label);
+  };
+  const fnName = h('input', { class: 'expr', spellcheck: 'false', 'aria-label': 'Function name', title: 'Function name' });
+  fnName.addEventListener('input', () => { const ok = isIdent(fnName.value.trim()); fnName.classList.toggle('bad', !ok); fnName.title = ok ? 'Function name' : 'Use letters, digits and _'; if (ok) set('fnName')(fnName.value.trim()); });
+  B.push(() => { if (document.activeElement !== fnName) fnName.value = S.opts.fnName || 'layout'; fnName.disabled = !S.opts.wrap; });
+  const tpl = (kind, label, ph) => {
+    const el = h('input', { class: 'expr', spellcheck: 'false', placeholder: ph, 'aria-label': `${label} draw call` });
+    el.addEventListener('input', () => set('tpl')({ ...DEFAULTS.tpl, ...S.opts.tpl, [kind]: el.value }));
+    B.push(() => { if (document.activeElement !== el) el.value = S.opts.tpl?.[kind] || ''; });
+    return row(label, el);
+  };
+  const body = h('div', { class: 'more-body' },
+    check('round', 'Whole pixels', 'Round every exported value to a whole number (int where the language has types)'),
+    h('div', { class: 'row' }, check('wrap', 'Wrap in a function', 'Inputs become the function parameters'), fnName),
+    h('p', { class: 'hint' }, 'Draw call per shape, e.g. ctx.fillRect({x}, {y}, {w}, {h}); — any of {x0} {y0} {x1} {y1} {cx} {cy} {w} {h} {r} {size} {name} {text} works.'),
+    tpl('rect', 'rect', 'ctx.fillRect({x}, {y}, {w}, {h});'), tpl('circle', 'circle', 'ctx.arc({cx}, {cy}, {r}, 0, 7);'),
+    tpl('line', 'line', 'line({x0}, {y0}, {x1}, {y1});'), tpl('text', 'text', 'ctx.fillText({text}, {x}, {y});'));
+  const d = h('details', { class: 'more' }, h('summary', {}, 'Output options'), body);
+  d.open = outputOpen;
+  d.addEventListener('toggle', () => { outputOpen = d.open; });
+  const dot = d.querySelector('summary');
+  B.push(() => { const t = S.opts.tpl || {}; dot.classList.toggle('active', !!(S.opts.round || S.opts.wrap || Object.values(t).some((x) => x && x.trim()))); });
+  return d;
+}
+
 function buildFormulas(B) {
   const set = (k) => (v) => { S.opts[k] = v; emit('ui'); };
   const code = h('pre', { class: 'code', tabindex: '0', 'aria-label': 'Generated formulas' });
@@ -770,7 +816,8 @@ function buildFormulas(B) {
         h('label', {}, 'Boxes', selectBox(B, [['xywh', 'x, y, w, h'], ['xyxy', 'x0, y0, x1, y1'], ['cxywh', 'cx, cy, w, h']], () => S.opts.rectFmt, set('rectFmt'))),
         h('label', {}, 'Circles', selectBox(B, [['cr', 'cx, cy, r'], ['bbox', 'x, y, d']], () => S.opts.circFmt, set('circFmt'))),
         h('label', {}, 'Language', selectBox(B, [['js', 'JavaScript'], ['py', 'Python'], ['java', 'Java'], ['c', 'C'], ['plain', 'Plain']], () => S.opts.lang, set('lang'))),
-        h('label', {}, 'Names', selectBox(B, [['snake', 'box_x'], ['camel', 'boxX'], ['object', 'box.x']], () => S.opts.naming, set('naming'))))),
+        h('label', {}, 'Names', selectBox(B, [['snake', 'box_x'], ['camel', 'boxX'], ['object', 'box.x']], () => S.opts.naming, set('naming')))),
+      outputOptions(B, set)),
     code,
   ];
 }
@@ -801,9 +848,20 @@ function buildControls(B) {
   const zoom = h('button', { class: 'zoom-val', type: 'button', title: 'Reset zoom to 100%', onclick: () => zoomBy(1 / S.view.z) });
   const u = iconBtn('undo', 'Undo (⌘Z)', undo), r = iconBtn('redo', 'Redo (⇧⌘Z)', redo);
   B.push(() => { zoom.textContent = `${Math.round(S.view.z * 100)}%`; u.disabled = !canUndo(); r.disabled = !canRedo(); });
+  const left = iconBtn('panelL', 'Variables and layers', () => { S.hideLeft = !S.hideLeft; emit('ui'); });
+  const right = iconBtn('panelR', 'Inspector and formulas', () => { S.hideRight = !S.hideRight; emit('ui'); });
+  const help = iconBtn('help', 'Shortcuts (?)', () => toggleSheet());
+  help.dataset.sheetToggle = '1';
+  B.push(() => {
+    left.classList.toggle('on', !S.hideLeft); right.classList.toggle('on', !S.hideRight);
+    left.title = S.hideLeft ? 'Show variables and layers' : 'Hide variables and layers';
+    right.title = S.hideRight ? 'Show inspector and formulas' : 'Hide inspector and formulas';
+  });
   return [
+    h('div', { class: 'ctl' }, left, right),
     h('div', { class: 'ctl' }, iconBtn('minus', 'Zoom out', () => zoomBy(0.8)), zoom, iconBtn('plus', 'Zoom in', () => zoomBy(1.25)), iconBtn('fit', 'Zoom to fit (⌘0)', fitView)),
     h('div', { class: 'ctl' }, u, r),
+    h('div', { class: 'ctl' }, help),
   ];
 }
 
@@ -844,8 +902,61 @@ function buildBrand(B) {
   ];
 }
 
+const TOOL_HINT = {
+  rect: 'Rectangle: drag to draw, or click for a default size',
+  circle: 'Circle: drag to draw, or click for a default size',
+  line: 'Line: drag from one end to the other · Shift keeps it straight',
+  text: 'Text: click to place a label, or drag the box it sits in',
+  frame: 'Frame: drag out the outer bounds of a screen',
+  gbox: 'Guide box: drag out an area to build from',
+  vguide: 'Vertical guide: click where it should sit',
+  hguide: 'Horizontal guide: click where it should sit',
+  dim: 'Dimension: click an edge or guide, then a second one, then type the distance',
+  stack: 'Stack: drag out a row or column; its cells share the space',
+  grid: 'Grid: drag out the area; set columns and rows in the inspector',
+};
+
+// Fold the side panels, keep the toolbar centred in what is left, and let the
+// splitter set how the right column is shared.
+function applyShell() {
+  const b = document.body;
+  b.classList.toggle('hide-left', S.hideLeft);
+  b.classList.toggle('hide-right', S.hideRight);
+  const insp = document.getElementById('inspector');
+  insp.style.height = S.inspH ? `${S.inspH}px` : '';
+  insp.classList.toggle('sized', !!S.inspH);
+  const hint = document.getElementById('tool-hint');
+  const t = TOOL_HINT[S.tool];
+  hint.hidden = !t;
+  hint.textContent = t ? `${t} · Esc to cancel` : '';
+}
+
+function initSplitter() {
+  const sp = document.getElementById('splitter'), insp = document.getElementById('inspector');
+  let start = null;
+  sp.addEventListener('pointerdown', (e) => { start = { y: e.clientY, h: insp.offsetHeight }; sp.setPointerCapture(e.pointerId); e.preventDefault(); });
+  sp.addEventListener('pointermove', (e) => {
+    if (!start) return;
+    const max = insp.parentElement.clientHeight - 130;
+    S.inspH = Math.round(Math.max(90, Math.min(max, start.h + e.clientY - start.y)));
+    applyShell();
+  });
+  const end = () => { if (start) { start = null; emit('ui'); } };
+  sp.addEventListener('pointerup', end);
+  sp.addEventListener('pointercancel', end);
+  sp.addEventListener('dblclick', () => { S.inspH = null; emit('ui'); });
+}
+
 export function initPanels() {
   applyTheme();
+  initSplitter();
+  for (const id of ['vars', 'objects', 'inspector']) watchOverflow(document.getElementById(id));
+  let wasLeft = S.hideLeft, wasRight = S.hideRight;
+  on(() => {
+    applyShell();
+    if (wasLeft !== S.hideLeft || wasRight !== S.hideRight) { wasLeft = S.hideLeft; wasRight = S.hideRight; fitView(); }
+  });
+  applyShell();
   const $ = (id) => document.getElementById(id);
   const docSig = (f) => () => f();
   panel($('brand'), () => '1', buildBrand);

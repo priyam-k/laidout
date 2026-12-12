@@ -1,9 +1,10 @@
 import { S, on } from './store.js';
 import { initCanvas, draw, fitView, resetTransient } from './canvas.js';
 import { initPanels } from './panels.js';
-import { initTips } from './ui.js';
+import { initTips, initErrors } from './ui.js';
 
 initTips();
+initErrors();
 initPanels();
 initCanvas(document.getElementById('canvas'));
 on((kind) => {
