@@ -1,0 +1,11 @@
+{
+  "name": "laidout",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Parametric layout whiteboard: draw boxes, constrain them with variables, get clean formulas.",
+  "scripts": {
+    "start": "python3 -m http.server 5173",
+    "test": "node --test tests/"
+  }
+}
