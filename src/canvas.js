@@ -80,7 +80,7 @@ export function fitView() {
   }
   const W = host.clientWidth, H = host.clientHeight;
   // the part of the canvas the open side panels leave visible
-  const area = { l: S.hideLeft ? 30 : 310, r: W - (S.hideRight ? 30 : 380), t: 90, b: H - 70 };
+  const area = { l: S.hideLeft ? 30 : 294, r: W - (S.hideRight ? 30 : 364), t: 90, b: H - 70 };
   if (area.r - area.l < 160) { area.l = 30; area.r = W - 30; }
   if (!bb) { S.view = { x: area.l + 40, y: area.t + 30, z: 1 }; emit('view'); return; }
   const w = Math.max(1, bb.x1 - bb.x0), h = Math.max(1, bb.y1 - bb.y0);
@@ -297,7 +297,7 @@ export function draw() {
         P.push(line(x, 0, x, H, 'guide' + on), `<g class="guide-tag${on}"><rect x="${x + 4}" y="72" width="${tag.length * CH + 10}" height="16" rx="4"/>${text(x + 9, 84, tag, '')}</g>`);
       } else {
         const y = Math.round(Y(v)) + 0.5;
-        const lx = W > 900 ? 300 : 12;
+        const lx = S.hideLeft ? 12 : 284;
         const tag = s.name + (freeMark(s) ? ' ' + freeMark(s) : '');
         P.push(line(0, y, W, y, 'guide' + on), `<g class="guide-tag${on}"><rect x="${lx}" y="${y - 20}" width="${tag.length * CH + 10}" height="16" rx="4"/>${text(lx + 5, y - 8, tag, '')}</g>`);
       }

@@ -15,7 +15,7 @@ import { generate, isExported, DEFAULTS } from './codegen.js';
 import { icon, TYPE_ICON } from './icons.js';
 import { demoDoc } from './examples.js';
 import { zoomBy, fitView, deleteSelection, duplicateSelection, applyDim, dimLabel, COLORS, toggleLock, arrange, eqShapes, openObjectMenu, isCollapsed } from './canvas.js';
-import { toggleSheet, watchOverflow } from './ui.js';
+import { toggleSheet, watchOverflow, openMenu } from './ui.js';
 
 const nice = (v) => (Number.isFinite(v) ? fmtNum(v, 2) : '—');
 const shapeOf = (id) => S.engine.byId.get(id);
@@ -587,16 +587,7 @@ function dimSection(B, id) {
 function buildInspector(B) {
   const ids = [...S.sel].filter((id) => shapeOf(id));
   if (!ids.length) {
-    return h('div', { class: 'tips' },
-      h('h2', {}, 'Nothing selected'),
-      h('ul', {},
-        h('li', {}, 'Draw a shape, then type numbers, variables or expressions into its fields.'),
-        h('li', {}, 'Drag an edge onto another edge or a guide to attach it.'),
-        h('li', {}, h('kbd', {}, 'D'), ' measures between two edges. Type a value to pin the gap.'),
-        h('li', {}, 'Click a pink label on the canvas to edit that constraint in place.'),
-        h('li', {}, 'Select several objects to make them equal, aligned or evenly spaced.'),
-        h('li', {}, h('kbd', {}, 'L'), ' locks an object in place. ', h('kbd', {}, '⌘'), '-click reaches what is underneath.'),
-        h('li', {}, h('kbd', {}, 'Alt'), '-drag detaches a shape from what drives it.')));
+    return null; // the card is hidden; shortcuts live under the ? button
   }
   if (ids.length > 1) {
     const rects = ids.map(shapeOf).filter((s) => s.type === 'rect' && !s.parent);
@@ -750,6 +741,8 @@ function highlight(line, inputs) {
   });
 }
 
+const titled = (title, el) => { el.title = title; el.setAttribute('aria-label', title); return el; };
+
 // Less-used output settings, folded away by default.
 let outputOpen = false;
 function outputOptions(B, set) {
@@ -768,6 +761,7 @@ function outputOptions(B, set) {
     return row(label, el);
   };
   const body = h('div', { class: 'more-body' },
+    row('circles', selectBox(B, [['cr', 'cx, cy, r'], ['bbox', 'x, y, d']], () => S.opts.circFmt, set('circFmt'))),
     check('round', 'Whole pixels', 'Round every exported value to a whole number (int where the language has types)'),
     h('div', { class: 'row' }, check('wrap', 'Wrap in a function', 'Inputs become the function parameters'), fnName),
     h('p', { class: 'hint' }, 'Draw call per shape, e.g. ctx.fillRect({x}, {y}, {w}, {h}); — any of {x0} {y0} {x1} {y1} {cx} {cy} {w} {h} {r} {size} {name} {text} works.'),
@@ -777,7 +771,7 @@ function outputOptions(B, set) {
   d.open = outputOpen;
   d.addEventListener('toggle', () => { outputOpen = d.open; });
   const dot = d.querySelector('summary');
-  B.push(() => { const t = S.opts.tpl || {}; dot.classList.toggle('active', !!(S.opts.round || S.opts.wrap || Object.values(t).some((x) => x && x.trim()))); });
+  B.push(() => { const t = S.opts.tpl || {}; dot.classList.toggle('active', !!(S.opts.round || S.opts.wrap || Object.values(t).some((x) => x && x.trim()) || S.opts.circFmt !== 'cr')); });
   return d;
 }
 
@@ -812,11 +806,10 @@ function buildFormulas(B) {
         ['auto', 'Auto', 'Guides, guide boxes, frames and layouts become named intermediates where they are used'],
         ['chain', 'Chained', 'Every reference is kept: shapes build on each other'],
       ], () => S.opts.level, set('level')),
-      h('div', { class: 'opt-grid' },
-        h('label', {}, 'Boxes', selectBox(B, [['xywh', 'x, y, w, h'], ['xyxy', 'x0, y0, x1, y1'], ['cxywh', 'cx, cy, w, h']], () => S.opts.rectFmt, set('rectFmt'))),
-        h('label', {}, 'Circles', selectBox(B, [['cr', 'cx, cy, r'], ['bbox', 'x, y, d']], () => S.opts.circFmt, set('circFmt'))),
-        h('label', {}, 'Language', selectBox(B, [['js', 'JavaScript'], ['py', 'Python'], ['java', 'Java'], ['c', 'C'], ['plain', 'Plain']], () => S.opts.lang, set('lang'))),
-        h('label', {}, 'Names', selectBox(B, [['snake', 'box_x'], ['camel', 'boxX'], ['object', 'box.x']], () => S.opts.naming, set('naming')))),
+      h('div', { class: 'opt-row' },
+        titled('Language', selectBox(B, [['js', 'JavaScript'], ['py', 'Python'], ['java', 'Java'], ['c', 'C'], ['plain', 'Plain']], () => S.opts.lang, set('lang'))),
+        titled('How boxes are written', selectBox(B, [['xywh', 'x, y, w, h'], ['xyxy', 'x0, y0, x1, y1'], ['cxywh', 'cx, cy, w, h']], () => S.opts.rectFmt, set('rectFmt'))),
+        titled('How values are named', selectBox(B, [['snake', 'box_x'], ['camel', 'boxX'], ['object', 'box.x']], () => S.opts.naming, set('naming')))),
       outputOptions(B, set)),
     code,
   ];
@@ -839,8 +832,8 @@ function buildToolbar(B) {
     B.push(() => b.classList.toggle('on', S.tool === id));
     return b;
   });
-  const mag = h('button', { class: 'tool', type: 'button', 'aria-label': 'Attach on snap', html: icon('magnet', 19), onclick: () => { S.attach = !S.attach; emit('ui'); } });
-  B.push(() => { mag.classList.toggle('on', S.attach); mag.title = S.attach ? 'Attach on snap is on: dropping an edge on another edge or guide links them' : 'Attach on snap is off: snapping only copies the number'; });
+  const mag = h('button', { class: 'snap-toggle', type: 'button', 'aria-label': 'Attach on snap', html: `${icon('magnet', 15)}<span>Attach</span>`, onclick: () => { S.attach = !S.attach; emit('ui'); } });
+  B.push(() => { mag.classList.toggle('on', S.attach); mag.setAttribute('aria-pressed', String(S.attach)); mag.title = S.attach ? 'Attach on snap is on: dropping an edge on another edge or guide links them' : 'Attach on snap is off: snapping only copies the number'; });
   return [...btns, h('span', { class: 'sep' }), mag];
 }
 
@@ -870,6 +863,10 @@ function applyTheme() {
   else delete document.documentElement.dataset.theme;
 }
 
+// The mark: a drafting corner with a box set against it, and the origin
+// picked out in the constraint colour.
+export const LOGO = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect width="24" height="24" rx="6.500" fill="var(--accent)"/><path d="M7.500 6v10.500H18" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="11" y="6" width="7" height="7" rx="1.800" fill="#fff" fill-opacity=".92"/><circle cx="7.500" cy="16.500" r="2.300" fill="#d6246e" stroke="#fff" stroke-width="1.100"/></svg>';
+
 function buildBrand(B) {
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, id: 'import-file' });
   file.addEventListener('change', async () => {
@@ -889,16 +886,21 @@ function buildBrand(B) {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
   const dark = () => (S.theme ? S.theme === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches);
+  const menuBtn = iconBtn('menu', 'Project', () => {
+    const r = menuBtn.getBoundingClientRect();
+    openMenu(r.left, r.bottom + 6, [
+      { label: 'New blank layout', run: () => replaceDoc(newDoc()) },
+      { label: 'Load the example', run: () => { replaceDoc(demoDoc()); fitView(); } },
+      null,
+      { label: 'Open a .json file…', run: () => file.click() },
+      { label: 'Save as .json', run: save },
+    ]);
+  });
   const theme = iconBtn('moon', 'Switch theme', () => { S.theme = dark() ? 'light' : 'dark'; applyTheme(); emit('ui'); });
   B.push(() => { theme.innerHTML = icon(dark() ? 'sun' : 'moon', 16); });
   return [
-    h('div', { class: 'brand' }, h('span', { class: 'logo', html: '<svg viewBox="0 0 24 24" width="20" height="20"><rect x="3" y="3" width="18" height="18" rx="4" fill="currentColor"/><path d="M8 7v9h8" fill="none" stroke="var(--panel)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>' }), h('span', {}, 'laidout')),
-    h('div', { class: 'brand-actions' },
-      iconBtn('file', 'New blank layout', () => replaceDoc(newDoc())),
-      iconBtn('demo', 'Load the example layout', () => { replaceDoc(demoDoc()); fitView(); }),
-      iconBtn('upload', 'Open a saved layout (.json)', () => file.click()),
-      iconBtn('download', 'Save layout as .json', save),
-      theme, file),
+    h('div', { class: 'brand' }, h('span', { class: 'logo', html: LOGO }), h('span', {}, 'laidout')),
+    h('div', { class: 'brand-actions' }, menuBtn, theme, file),
   ];
 }
 
@@ -926,6 +928,9 @@ function applyShell() {
   insp.style.height = S.inspH ? `${S.inspH}px` : '';
   insp.classList.toggle('sized', !!S.inspH);
   const hint = document.getElementById('tool-hint');
+  const empty = ![...S.sel].some((id) => shapeOf(id));
+  insp.hidden = empty;
+  document.getElementById('splitter').hidden = empty;
   const t = TOOL_HINT[S.tool];
   hint.hidden = !t;
   hint.textContent = t ? `${t} · Esc to cancel` : '';

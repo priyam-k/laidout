@@ -3,6 +3,7 @@ const P = {
   select: '<path d="M5 3l14 7.5-6.2 1.8L11 18.5z"/>',
   rect: '<rect x="4" y="6" width="16" height="12" rx="2"/>',
   line: '<path d="M5 19L19 5"/>',
+  menu: '<path d="M5 7.500h14M5 12h14M5 16.500h14"/>',
   panelL: '<rect x="3.500" y="5" width="17" height="14" rx="2.500"/><path d="M9.500 5v14"/>',
   panelR: '<rect x="3.500" y="5" width="17" height="14" rx="2.500"/><path d="M14.500 5v14"/>',
   help: '<circle cx="12" cy="12" r="8.500"/><path d="M9.700 9.600a2.400 2.400 0 114 1.800c-.900.700-1.700 1.200-1.700 2.300M12 16.700v.100"/>',
