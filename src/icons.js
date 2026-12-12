@@ -2,6 +2,7 @@
 const P = {
   select: '<path d="M5 3l14 7.5-6.2 1.8L11 18.5z"/>',
   rect: '<rect x="4" y="6" width="16" height="12" rx="2"/>',
+  line: '<path d="M5 19L19 5"/>',
   circle: '<circle cx="12" cy="12" r="8"/>',
   frame: '<path d="M7 3v18M17 3v18M3 7h18M3 17h18"/>',
   gbox: '<rect x="4" y="6" width="16" height="12" rx="1" stroke-dasharray="3 3"/>',
@@ -44,4 +45,4 @@ const P = {
 export const icon = (name, size = 18) =>
   `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || ''}</svg>`;
 
-export const TYPE_ICON = { rect: 'rect', frame: 'frame', gbox: 'gbox', stack: 'stack', grid: 'grid', circle: 'circle', vguide: 'vguide', hguide: 'hguide', dim: 'dim', eq: 'equal' };
+export const TYPE_ICON = { rect: 'rect', line: 'line', frame: 'frame', gbox: 'gbox', stack: 'stack', grid: 'grid', circle: 'circle', vguide: 'vguide', hguide: 'hguide', dim: 'dim', eq: 'equal' };

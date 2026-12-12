@@ -58,6 +58,15 @@ Shift for all the way), lock an object in place (`L`) so it cannot be dragged
 or picked on the canvas, or hide it. Cmd/Ctrl-click on the canvas selects what
 is underneath the current selection.
 
+### Lines
+
+The line tool (N) draws a segment between two points; hold Shift to keep it
+horizontal or vertical. A line is the diagonal of a box, so it is positioned,
+dimensioned, snapped and constrained exactly like a rectangle (`x0`, `x1`, `w`,
+`cy` and so on refer to that box). Drag an end point to move it, including past
+the other end. Formulas always give a line as its two end points, `x0, y0` to
+`x1, y1`, in the direction it was drawn.
+
 ### Free and fixed
 
 Every value that places a shape is either free or fixed, as in a CAD sketcher.

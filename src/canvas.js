@@ -311,6 +311,12 @@ export function draw() {
       if (w > s.name.length * 6.2 + 10 && h > 20) P.push(text(X((b.x0 + b.x1) / 2), Y((b.y0 + b.y1) / 2) + 4, s.name, `name c-${s.color || 'slate'}`, 'middle'));
       continue;
     }
+    if (s.type === 'line') {
+      const [p, q] = lineEnds(s, b);
+      P.push(`<line x1="${X(p.x)}" y1="${Y(p.y)}" x2="${X(q.x)}" y2="${Y(q.y)}" class="sh ln c-${s.color || 'slate'}${hov}"/>`);
+      if (Math.hypot(w, h) > s.name.length * 6.2 + 30) P.push(text(X((p.x + q.x) / 2) + 6, Y((p.y + q.y) / 2) - 6, s.name, `name c-${s.color || 'slate'}`));
+      continue;
+    }
     if (s.type === 'frame') {
       P.push(`<rect ${rectOf(b)} class="sh frame${hov}"/>`, text(X(b.x0), Y(b.y0) - 7, s.name, 'frame-label'));
       continue;
@@ -372,7 +378,8 @@ export function draw() {
   const selected = [...sel].map(shapeOf).filter(Boolean);
   for (const s of selected) {
     const b = E.box(s);
-    if (b) P.push(`<rect ${rectOf(b)} class="sel-box"/>`);
+    if (b && s.type === 'line') { const [p, q] = lineEnds(s, b); P.push(`<line x1="${X(p.x)}" y1="${Y(p.y)}" x2="${X(q.x)}" y2="${Y(q.y)}" class="sel-box"/>`); }
+    else if (b) P.push(`<rect ${rectOf(b)} class="sel-box"/>`);
   }
   if (selected.length === 1 && !(gesture && gesture.moved)) {
     const s = selected[0];
@@ -400,6 +407,7 @@ export function draw() {
       const r = Math.min(b.x1 - b.x0, b.y1 - b.y0) / 2;
       P.push(`<circle cx="${X((b.x0 + b.x1) / 2)}" cy="${Y((b.y0 + b.y1) / 2)}" r="${r * z}" class="preview"/>`);
     } else if (b.type === 'marquee') P.push(`<rect ${rectOf(b)} class="marquee"/>`);
+    else if (b.type === 'line') P.push(`<line x1="${X(b.from.x)}" y1="${Y(b.from.y)}" x2="${X(b.to.x)}" y2="${Y(b.to.y)}" class="preview"/>`);
     else P.push(`<rect ${rectOf(b)} rx="3" class="preview"/>`);
     if (b.type !== 'marquee') P.push(pill(X((b.x0 + b.x1) / 2), Y(b.y1) + 16, `${nice(b.x1 - b.x0)} × ${nice(b.y1 - b.y0)}`, 'size-pill'));
   }
@@ -443,6 +451,7 @@ function handles(s) {
     if (canSet(S.doc, s, 'h')) add(0, 1);
     return out;
   }
+  if (s.type === 'line') { add(-1, s.flip ? 1 : -1); add(1, s.flip ? -1 : 1); return out; }
   for (const hx of [-1, 0, 1]) for (const hy of [-1, 0, 1]) if (hx || hy) add(hx, hy);
   return out;
 }
@@ -482,6 +491,7 @@ function hitList(p, withLocked = false) {
     const inside = p.x >= b.x0 - t && p.x <= b.x1 + t && p.y >= b.y0 - t && p.y <= b.y1 + t;
     const label = s.type === 'frame' && p.x >= b.x0 && p.x <= b.x0 + (s.name.length * 7) / z && p.y >= b.y0 - 20 / z && p.y <= b.y0;
     if (!inside && !label) continue;
+    if (s.type === 'line') { const [a, q] = lineEnds(s, b); if (segDist(p, a, q) <= t * 1.5) mid.push(s); continue; }
     if (s.type === 'circle') {
       const rx = (b.x1 - b.x0) / 2 + t, ry = (b.y1 - b.y0) / 2 + t;
       const dx = p.x - (b.x0 + b.x1) / 2, dy = p.y - (b.y0 + b.y1) / 2;
@@ -496,6 +506,14 @@ function hitList(p, withLocked = false) {
   return [...top, ...mid, ...deep.map((d) => d.s)];
 }
 const hitShape = (p) => hitList(p)[0] || null;
+
+// End points of a line, given its box.
+const lineEnds = (s, b) => (s.flip ? [{ x: b.x0, y: b.y1 }, { x: b.x1, y: b.y0 }] : [{ x: b.x0, y: b.y0 }, { x: b.x1, y: b.y1 }]);
+const segDist = (p, a, b) => {
+  const vx = b.x - a.x, vy = b.y - a.y, len = vx * vx + vy * vy;
+  const t = len ? Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / len)) : 0;
+  return Math.hypot(p.x - a.x - t * vx, p.y - a.y - t * vy);
+};
 
 // Anchors near a point, one per axis, for the dimension tool.
 function anchorsAt(p) {
@@ -897,7 +915,8 @@ function onDown(ev) {
   }
   // shape creation
   const targets = snapTargets(new Set());
-  const sx = snap([{ v: p.x }], targets.x), sy = snap([{ v: p.y }], targets.y);
+  const loose = ev.metaKey || ev.ctrlKey;
+  const sx = loose ? null : snap([{ v: p.x }], targets.x), sy = loose ? null : snap([{ v: p.y }], targets.y);
   gesture = { type: 'create', tool, targets, p0: { x: sx ? sx.cand.v : Math.round(p.x), y: sy ? sy.cand.v : Math.round(p.y) }, s0: { x: sx?.cand, y: sy?.cand }, s1: {}, sp0: sp, moved: false };
 }
 
@@ -1000,6 +1019,7 @@ function onMove(ev) {
       const v = isFree(g.base, 'r') ? adjustExpr(g.base.r, Math.round(centered ? d : d / 2)) : null;
       if (v != null && (!isNumeric(v) || parseFloat(v) >= 1)) s.r = v;
     } else {
+      let crossed = false;
       for (const axis of ['x', 'y']) {
         const hd = axis === 'x' ? g.hx : g.hy;
         if (!hd) continue;
@@ -1009,12 +1029,23 @@ function onMove(ev) {
         const hit = ev.metaKey || ev.ctrlKey || s.parent ? null : snap([{ anchor: edge, v: g.box[edge] + d }], g.targets[axis]);
         if (hit) d += hit.d; else d = Math.round(d);
         const size = g.box[A.end] - g.box[A.start];
-        if (size + (hd < 0 ? -d : d) < 1) d = hd < 0 ? size - 1 : 1 - size;
-        if (adjustAxis(s, g.base, axis, hd < 0 ? 'start' : 'end', d) && hit) {
+        const mode = hd < 0 ? 'start' : 'end';
+        let ok;
+        if (s.type === 'line' && size + (hd < 0 ? -d : d) < 0) {
+          // the dragged end passed the other one: close this side, open the other
+          const shut = hd < 0 ? size : -size;
+          ok = adjustAxis(s, g.base, axis, mode, shut);
+          if (ok && adjustAxis(s, structuredClone(s), axis, hd < 0 ? 'end' : 'start', d - shut)) { crossed = !crossed; if (hit) hit.anchor = hd < 0 ? A.end : A.start; }
+        } else {
+          if (s.type !== 'line' && size + (hd < 0 ? -d : d) < 1) d = hd < 0 ? size - 1 : 1 - size;
+          ok = adjustAxis(s, g.base, axis, mode, d);
+        }
+        if (ok && hit) {
           g.snap[axis] = hit;
           snapViz.push({ axis, v: hit.cand.v, label: S.attach && !hit.cand.origin ? `= ${hit.cand.expr}` : null });
         }
       }
+      if (s.type === 'line') { if (crossed !== !!g.base.flip) s.flip = true; else delete s.flip; }
     }
     emit('doc');
     return;
@@ -1051,11 +1082,18 @@ function onMove(ev) {
     const sx = free ? null : snap([{ v: p.x }], g.targets.x), sy = free ? null : snap([{ v: p.y }], g.targets.y);
     g.s1 = { x: sx?.cand, y: sy?.cand };
     g.p1 = { x: sx ? sx.cand.v : Math.round(p.x), y: sy ? sy.cand.v : Math.round(p.y) };
+    if (g.tool === 'line' && ev.shiftKey) {
+      // keep it horizontal or vertical: the other end takes the start's position
+      const flat = Math.abs(p.x - g.p0.x) >= Math.abs(p.y - g.p0.y) ? 'y' : 'x';
+      g.p1[flat] = g.p0[flat];
+      g.s1[flat] = g.s0[flat];
+    }
+    const sxv = g.tool === 'line' && ev.shiftKey && g.p1.x === g.p0.x ? null : sx, syv = g.tool === 'line' && ev.shiftKey && g.p1.y === g.p0.y ? null : sy;
     snapViz = [];
     const tag = (c) => (S.attach && !c.origin && g.tool !== 'circle' ? `= ${c.expr}` : null);
-    if (sx) snapViz.push({ axis: 'x', v: sx.cand.v, label: tag(sx.cand) });
-    if (sy) snapViz.push({ axis: 'y', v: sy.cand.v, label: tag(sy.cand) });
-    if (g.moved) preview = { type: g.tool, x0: Math.min(g.p0.x, g.p1.x), y0: Math.min(g.p0.y, g.p1.y), x1: Math.max(g.p0.x, g.p1.x), y1: Math.max(g.p0.y, g.p1.y) };
+    if (sxv) snapViz.push({ axis: 'x', v: sxv.cand.v, label: tag(sxv.cand) });
+    if (syv) snapViz.push({ axis: 'y', v: syv.cand.v, label: tag(syv.cand) });
+    if (g.moved) preview = { type: g.tool, from: g.p0, to: g.p1, x0: Math.min(g.p0.x, g.p1.x), y0: Math.min(g.p0.y, g.p1.y), x1: Math.max(g.p0.x, g.p1.x), y1: Math.max(g.p0.y, g.p1.y) };
     draw();
   }
 }
@@ -1111,11 +1149,16 @@ function onUp(ev) {
   }
   if (g.type === 'create') {
     checkpoint();
-    const def = { rect: [120, 80], circle: [80, 80], frame: [360, 240], gbox: [200, 120], stack: [300, 72], grid: [300, 200] }[g.tool];
+    const def = { rect: [120, 80], line: [120, 0], circle: [80, 80], frame: [360, 240], gbox: [200, 120], stack: [300, 72], grid: [300, 200] }[g.tool];
     const p1 = g.moved && g.p1 ? g.p1 : { x: g.p0.x + def[0], y: g.p0.y + def[1] };
     const b = { x0: Math.min(g.p0.x, p1.x), y0: Math.min(g.p0.y, p1.y), x1: Math.max(g.p0.x, p1.x), y1: Math.max(g.p0.y, p1.y) };
-    if (b.x1 - b.x0 < 2) b.x1 = b.x0 + def[0];
-    if (b.y1 - b.y0 < 2) b.y1 = b.y0 + def[1];
+    if (g.tool === 'line') {
+      if (b.x1 - b.x0 < 2 && b.y1 - b.y0 < 2) b.x1 = b.x0 + def[0];
+      b.flip = (p1.x - g.p0.x) * (p1.y - g.p0.y) < 0;
+    } else {
+      if (b.x1 - b.x0 < 2) b.x1 = b.x0 + def[0];
+      if (b.y1 - b.y0 < 2) b.y1 = b.y0 + def[1];
+    }
     const s = createShape(S.doc, g.tool, b);
     if (S.attach && isBox(s)) {
       for (const axis of ['x', 'y']) {
@@ -1183,7 +1226,7 @@ function onWheel(ev) {
 
 // ---- keyboard ------------------------------------------------------------------
 
-const TOOL_KEYS = { v: 'select', r: 'rect', c: 'circle', f: 'frame', b: 'gbox', g: 'vguide', h: 'hguide', d: 'dim', s: 'stack', t: 'grid' };
+const TOOL_KEYS = { v: 'select', r: 'rect', c: 'circle', n: 'line', f: 'frame', b: 'gbox', g: 'vguide', h: 'hguide', d: 'dim', s: 'stack', t: 'grid' };
 
 export function deleteSelection() {
   if (!S.sel.size) return;
@@ -1283,6 +1326,7 @@ function menuFor(p) {
     one?.type === 'dim' ? { label: 'Set distance…', run: () => editDim(one.id) } : undefined,
     one?.type === 'dim' ? null : undefined,
     { label: 'Rename', key: 'F2', disabled: !one, run: renameSelection },
+    one?.type === 'line' ? { label: 'Flip direction', run: () => { checkpoint(); if (one.flip) delete one.flip; else one.flip = true; emit('doc'); } } : undefined,
     { label: 'Copy', key: `${MOD}C`, disabled: !copyable, run: copySelection },
     { label: 'Cut', key: `${MOD}X`, disabled: !copyable, run: cutSelection },
     paste,

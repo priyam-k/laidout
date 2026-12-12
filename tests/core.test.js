@@ -325,3 +325,17 @@ test('free values give way to constraints; fixed ones hold', () => {
   const old = { version: 1, vars: [], shapes: [{ id: 'q', type: 'rect', name: 'q', x: { x0: '5', w: 'W' }, y: { y0: '5', h: '9' } }] };
   assert.deepEqual(migrate(old).shapes[0].free, { x0: true, y0: true, h: true });
 });
+
+test('lines: end points are exported, flipped or not', () => {
+  const doc = newDoc();
+  addVar(doc, 'W', '200');
+  const a = createShape(doc, 'line', { x0: 10, y0: 20, x1: 110, y1: 60, name: 'a' });
+  const b = createShape(doc, 'line', { x0: 10, y0: 20, x1: 110, y1: 60, name: 'b', flip: true });
+  setAnchor(doc, b, 'x1', 'W - 10');
+  const e = new Engine(doc);
+  assert.equal(e.errors.size, 0);
+  const js = generate(e, { level: 'flat', lang: 'js', naming: 'snake', rectFmt: 'xywh' }).text;
+  assert.match(js, /a_x0 = 10;[^]*a_y0 = 20;[^]*a_x1 = 110;[^]*a_y1 = 60;/);
+  assert.match(js, /b_y0 = 60;[^]*b_x1 = W - 10;[^]*b_y1 = 20;/);
+  assert.doesNotMatch(js, /[ab]_w\b/);
+});

@@ -22,17 +22,19 @@ const ROLE = {};
 for (const axis of ['x', 'y']) for (const role in AXES[axis]) ROLE[AXES[axis][role]] = { axis, role };
 export const roleOf = (anchor) => ROLE[anchor] || null;
 
-export const BOX_TYPES = new Set(['rect', 'frame', 'gbox', 'stack', 'grid']);
+// A line is the diagonal of its box: from the top-left to the bottom-right
+// corner, or from bottom-left to top-right when `flip` is set.
+export const BOX_TYPES = new Set(['rect', 'line', 'frame', 'gbox', 'stack', 'grid']);
 export const isBox = (s) => BOX_TYPES.has(s.type);
 export const isGuide = (s) => s.type === 'vguide' || s.type === 'hguide';
 export const hasBox = (s) => isBox(s) || s.type === 'circle';
 
 export const TYPE_LABEL = {
-  rect: 'Rectangle', frame: 'Frame', gbox: 'Guide box', stack: 'Stack', grid: 'Grid',
+  rect: 'Rectangle', line: 'Line', frame: 'Frame', gbox: 'Guide box', stack: 'Stack', grid: 'Grid',
   circle: 'Circle', vguide: 'Vertical guide', hguide: 'Horizontal guide', dim: 'Dimension', eq: 'Constraint',
 };
 const NAME_BASE = {
-  rect: 'box', frame: 'frame', gbox: 'area', stack: 'row', grid: 'grid',
+  rect: 'box', line: 'line', frame: 'frame', gbox: 'area', stack: 'row', grid: 'grid',
   circle: 'circle', vguide: 'gx', hguide: 'gy', dim: 'dim', eq: 'eq',
 };
 
@@ -538,6 +540,7 @@ export function createShape(doc, type, g = {}) {
     s.x = { x0: r1(g.x0 ?? 0), w: r1((g.x1 ?? 100) - (g.x0 ?? 0)) };
     s.y = { y0: r1(g.y0 ?? 0), h: r1((g.y1 ?? 100) - (g.y0 ?? 0)) };
   }
+  if (type === 'line' && g.flip) s.flip = true;
   if (type === 'circle') {
     const r = Math.max(1, Math.min((g.x1 - g.x0) / 2, (g.y1 - g.y0) / 2));
     s.x = { cx: r1((g.x0 + g.x1) / 2) };

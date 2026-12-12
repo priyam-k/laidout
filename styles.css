@@ -298,3 +298,9 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width
 
 .obj-rename { flex: 1; min-width: 0; height: 22px; padding: 0 5px; border: 1px solid var(--accent); border-radius: 5px; background: var(--panel); color: var(--ink); font: 12px var(--mono); outline: none; }
 .obj-rename.bad { border-color: var(--danger); }
+
+/* lines */
+.sh.ln { fill: none; stroke: var(--c); stroke-width: 2; stroke-linecap: round; }
+.sh.ln.hover { stroke-width: 3; }
+line.sel-box { stroke-width: 3.2; stroke-linecap: round; opacity: .55; }
+line.preview { stroke-width: 2; stroke-linecap: round; }

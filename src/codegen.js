@@ -24,7 +24,10 @@ const CIRC_FMT = {
 };
 const SPECIAL = { stack: ['unit', 'space', 'free'], grid: ['cellW', 'cellH', 'cols', 'rows'] };
 const GUIDE_LIKE = new Set(['vguide', 'hguide', 'gbox', 'frame', 'stack', 'grid']);
-const DEFAULT_EXPORT = { rect: true, circle: true, grid: true };
+const DEFAULT_EXPORT = { rect: true, line: true, circle: true, grid: true };
+// a line is exported by its two end points, whatever the box format
+const LINE_FMT = [['x0', 'x0'], ['y0', 'y0'], ['x1', 'x1'], ['y1', 'y1']];
+const LINE_FLIP = [['x0', 'x0'], ['y1', 'y0'], ['x1', 'x1'], ['y0', 'y1']];
 const NEVER = new Set(['eq']);
 
 export const isExported = (s) => !NEVER.has(s.type) && (s.export ?? !!DEFAULT_EXPORT[s.type]);
@@ -55,6 +58,7 @@ function build(engine, o) {
   let cur = null; // deps collector for the formula being built
 
   const format = (s) => {
+    if (s.type === 'line') return s.flip ? LINE_FLIP : LINE_FMT;
     if (isBox(s)) return RECT_FMT[o.rectFmt];
     if (s.type === 'circle') return CIRC_FMT[o.circFmt];
     if (s.type === 'vguide') return [['x', '']];

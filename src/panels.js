@@ -601,7 +601,7 @@ function buildInspector(B) {
   if (s.type === 'grid') out.push(gridSection(B, id));
 
   const foot = h('section', { class: 'sect foot' });
-  if (s.type === 'rect' || s.type === 'circle') {
+  if (s.type === 'rect' || s.type === 'circle' || s.type === 'line') {
     const sw = COLORS.map((c) => {
       const b = h('button', { class: `swatch c-${c}`, type: 'button', title: c, 'aria-label': `Colour ${c}`, onclick: () => mutate(id, (sh) => { sh.color = c; }) });
       B.push(() => b.classList.toggle('on', (shapeOf(id)?.color || 'slate') === c));
@@ -762,7 +762,7 @@ function buildFormulas(B) {
 
 const TOOLS = [
   ['select', 'select', 'Select', 'V'], null,
-  ['rect', 'rect', 'Rectangle', 'R'], ['circle', 'circle', 'Circle', 'C'], ['frame', 'frame', 'Frame', 'F'], null,
+  ['rect', 'rect', 'Rectangle', 'R'], ['circle', 'circle', 'Circle', 'C'], ['line', 'line', 'Line (Shift for straight)', 'N'], ['frame', 'frame', 'Frame', 'F'], null,
   ['gbox', 'gbox', 'Guide box', 'B'], ['vguide', 'vguide', 'Vertical guide', 'G'], ['hguide', 'hguide', 'Horizontal guide', 'H'], ['dim', 'dim', 'Dimension', 'D'], null,
   ['stack', 'stack', 'Stack (flex row / column)', 'S'], ['grid', 'grid', 'Grid', 'T'],
 ];
