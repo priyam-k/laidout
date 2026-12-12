@@ -24,17 +24,19 @@ export const roleOf = (anchor) => ROLE[anchor] || null;
 
 // A line is the diagonal of its box: from the top-left to the bottom-right
 // corner, or from bottom-left to top-right when `flip` is set.
-export const BOX_TYPES = new Set(['rect', 'line', 'frame', 'gbox', 'stack', 'grid']);
+// Text sits in a box and is aligned inside it (`ax`, `ay`); its font size is
+// an expression like any other value.
+export const BOX_TYPES = new Set(['rect', 'line', 'text', 'frame', 'gbox', 'stack', 'grid']);
 export const isBox = (s) => BOX_TYPES.has(s.type);
 export const isGuide = (s) => s.type === 'vguide' || s.type === 'hguide';
 export const hasBox = (s) => isBox(s) || s.type === 'circle';
 
 export const TYPE_LABEL = {
-  rect: 'Rectangle', line: 'Line', frame: 'Frame', gbox: 'Guide box', stack: 'Stack', grid: 'Grid',
+  rect: 'Rectangle', line: 'Line', text: 'Text', frame: 'Frame', gbox: 'Guide box', stack: 'Stack', grid: 'Grid',
   circle: 'Circle', vguide: 'Vertical guide', hguide: 'Horizontal guide', dim: 'Dimension', eq: 'Constraint',
 };
 const NAME_BASE = {
-  rect: 'box', line: 'line', frame: 'frame', gbox: 'area', stack: 'row', grid: 'grid',
+  rect: 'box', line: 'line', text: 'label', frame: 'frame', gbox: 'area', stack: 'row', grid: 'grid',
   circle: 'circle', vguide: 'gx', hguide: 'gy', dim: 'dim', eq: 'eq',
 };
 
@@ -50,7 +52,12 @@ const EXTRA = {
   stack: ['unit', 'space', 'free'],
   grid: ['cellW', 'cellH', 'cols', 'rows'],
   circle: ['r', 'd'],
+  text: ['size'],
 };
+
+// The box anchors a text is drawn from, given its alignment.
+export const TEXT_AX = { left: 'x0', center: 'cx', right: 'x1' };
+export const TEXT_AY = { top: 'y0', middle: 'cy', bottom: 'y1' };
 export const FNS = { grid: { cellX: ['i'], cellY: ['j'] } };
 
 // Canonical anchor name for `shape.prop`, or null if it has no such property.
@@ -251,6 +258,7 @@ export class Engine {
       if (anchor === 'free') return sub(inner(), gaps);
       if (anchor === 'space') return count > 1 ? div(inner(), num(count - 1)) : gap;
     }
+    if (shape.type === 'text' && anchor === 'size') return this.parse(shape.size);
     if (shape.type === 'grid') {
       if (anchor === 'cols') return this.parse(shape.cols);
       if (anchor === 'rows') return this.parse(shape.rows);
@@ -482,6 +490,7 @@ export function shapeFields(s) {
     for (const k in s.y) out.push(field(s.y, k));
   }
   if (s.type === 'circle') out.push(field(s, 'r'));
+  if (s.type === 'text') out.push(field(s, 'size'));
   if (isGuide(s)) out.push(field(s, 'pos'));
   if (s.type === 'stack') ['padX', 'padY', 'gap'].forEach((k) => out.push(field(s, k)));
   if (s.type === 'grid') ['cols', 'rows', 'gapX', 'gapY', 'padX', 'padY'].forEach((k) => out.push(field(s, k)));
@@ -541,6 +550,7 @@ export function createShape(doc, type, g = {}) {
     s.y = { y0: r1(g.y0 ?? 0), h: r1((g.y1 ?? 100) - (g.y0 ?? 0)) };
   }
   if (type === 'line' && g.flip) s.flip = true;
+  if (type === 'text') Object.assign(s, { text: g.text ?? 'Text', size: String(g.size ?? 16), ax: g.ax || 'left', ay: g.ay || 'top' });
   if (type === 'circle') {
     const r = Math.max(1, Math.min((g.x1 - g.x0) / 2, (g.y1 - g.y0) / 2));
     s.x = { cx: r1((g.x0 + g.x1) / 2) };

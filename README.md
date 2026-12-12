@@ -67,6 +67,19 @@ dimensioned, snapped and constrained exactly like a rectangle (`x0`, `x1`, `w`,
 the other end. Formulas always give a line as its two end points, `x0, y0` to
 `x1, y1`, in the direction it was drawn.
 
+### Text
+
+The text tool (A) places a label: click for a small one, or drag out the box
+it should sit in. Double-click it to type. In the inspector, set the font
+size (a number or any formula, available to others as `label.size`) and where
+the text sits in its box: left, centre or right, and top, middle or bottom.
+The box is positioned and constrained like a rectangle, so a label stretched
+over a card and set to centre/middle stays centred in it.
+
+Formulas give a text as the point it is drawn from plus its size: `x`, `y`,
+`size`. For centred text `x` is the centre of the box, for right-aligned text
+the right edge, and likewise for `y`.
+
 ### Free and fixed
 
 Every value that places a shape is either free or fixed, as in a CAD sketcher.

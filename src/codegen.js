@@ -9,7 +9,7 @@
 
 import { parse, print, transform, num, mul, div, fmtNum, BUILTINS } from './expr.js';
 import { simplify } from './simplify.js';
-import { roleOf, deriveRole, canonAnchor, FNS, isBox, isNumeric } from './model.js';
+import { roleOf, deriveRole, canonAnchor, FNS, isBox, isNumeric, TEXT_AX, TEXT_AY } from './model.js';
 
 export const DEFAULTS = { level: 'auto', rectFmt: 'xywh', circFmt: 'cr', lang: 'js', naming: 'snake', inputs: true };
 
@@ -24,7 +24,7 @@ const CIRC_FMT = {
 };
 const SPECIAL = { stack: ['unit', 'space', 'free'], grid: ['cellW', 'cellH', 'cols', 'rows'] };
 const GUIDE_LIKE = new Set(['vguide', 'hguide', 'gbox', 'frame', 'stack', 'grid']);
-const DEFAULT_EXPORT = { rect: true, line: true, circle: true, grid: true };
+const DEFAULT_EXPORT = { rect: true, line: true, text: true, circle: true, grid: true };
 // a line is exported by its two end points, whatever the box format
 const LINE_FMT = [['x0', 'x0'], ['y0', 'y0'], ['x1', 'x1'], ['y1', 'y1']];
 const LINE_FLIP = [['x0', 'x0'], ['y1', 'y0'], ['x1', 'x1'], ['y0', 'y1']];
@@ -59,6 +59,8 @@ function build(engine, o) {
 
   const format = (s) => {
     if (s.type === 'line') return s.flip ? LINE_FLIP : LINE_FMT;
+    // a text is exported as the point it is drawn from, plus its font size
+    if (s.type === 'text') return [[TEXT_AX[s.ax] || 'x0', 'x'], [TEXT_AY[s.ay] || 'y0', 'y'], ['size', 'size']];
     if (isBox(s)) return RECT_FMT[o.rectFmt];
     if (s.type === 'circle') return CIRC_FMT[o.circFmt];
     if (s.type === 'vguide') return [['x', '']];
@@ -205,7 +207,7 @@ function build(engine, o) {
           const body = resolve(engine.fnDef(s, a).body, inner({ self: s, params: fn }));
           return substParams(body, fn, args);
         }
-        if (keep) {
+        if (keep && !(s.type === 'text' && !format(s).some(([x]) => x === a))) {
           try { return express(s, a); } catch (e) { if (!(e instanceof Cycle)) throw e; }
         }
         return resolve(engine.def(s, a), inner({ self: s, params: [] }));

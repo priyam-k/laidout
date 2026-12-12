@@ -311,6 +311,17 @@ export function draw() {
       if (w > s.name.length * 6.2 + 10 && h > 20) P.push(text(X((b.x0 + b.x1) / 2), Y((b.y0 + b.y1) / 2) + 4, s.name, `name c-${s.color || 'slate'}`, 'middle'));
       continue;
     }
+    if (s.type === 'text') {
+      const fs = E.num(s, 'size');
+      const px = (Number.isFinite(fs) && fs > 0 ? fs : 16) * z;
+      const ax = s.ax || 'left', ay = s.ay || 'top';
+      const tx = ax === 'center' ? X((b.x0 + b.x1) / 2) : ax === 'right' ? X(b.x1) : X(b.x0);
+      // approximate the font's ascent so "top" touches the top of the box
+      const ty = ay === 'middle' ? Y((b.y0 + b.y1) / 2) + px * 0.35 : ay === 'bottom' ? Y(b.y1) - px * 0.22 : Y(b.y0) + px * 0.92;
+      P.push(`<rect ${rectOf(b)} class="sh textbox${hov}"/>`,
+        `<text x="${tx}" y="${ty}" class="txt c-${s.color || 'slate'}" style="font-size:${px}px" text-anchor="${ax === 'center' ? 'middle' : ax === 'right' ? 'end' : 'start'}">${esc(s.text ?? '')}</text>`);
+      continue;
+    }
     if (s.type === 'line') {
       const [p, q] = lineEnds(s, b);
       P.push(`<line x1="${X(p.x)}" y1="${Y(p.y)}" x2="${X(q.x)}" y2="${Y(q.y)}" class="sh ln c-${s.color || 'slate'}${hov}"/>`);
@@ -1149,7 +1160,7 @@ function onUp(ev) {
   }
   if (g.type === 'create') {
     checkpoint();
-    const def = { rect: [120, 80], line: [120, 0], circle: [80, 80], frame: [360, 240], gbox: [200, 120], stack: [300, 72], grid: [300, 200] }[g.tool];
+    const def = { rect: [120, 80], line: [120, 0], text: [80, 22], circle: [80, 80], frame: [360, 240], gbox: [200, 120], stack: [300, 72], grid: [300, 200] }[g.tool];
     const p1 = g.moved && g.p1 ? g.p1 : { x: g.p0.x + def[0], y: g.p0.y + def[1] };
     const b = { x0: Math.min(g.p0.x, p1.x), y0: Math.min(g.p0.y, p1.y), x1: Math.max(g.p0.x, p1.x), y1: Math.max(g.p0.y, p1.y) };
     if (g.tool === 'line') {
@@ -1190,7 +1201,25 @@ function onDblClick(ev) {
   const h = hits.find((x) => x.kind === 'dim' && inRect(sp, x.rect, 2));
   if (h) { if (!isLocked(S.doc, shapeOf(h.id))) editDim(h.id); return; }
   const s = hitShape(toWorld(sp.x, sp.y));
+  if (s?.type === 'text') { select([s.id]); editText(s.id); return; }
   if (s && s.type !== 'dim') { select([s.id]); renameSelection(); }
+}
+
+// Type a text's content in place.
+export function editText(id) {
+  const s = shapeOf(id);
+  const b = s && S.engine.box(s);
+  if (!b) return;
+  const w = Math.max(120, (s.text || '').length * 7.4 + 28);
+  const x = Math.max(4, Math.min(X(b.x0), host.clientWidth - w - 4)), y = Math.max(4, Math.min(Y(b.y0), host.clientHeight - 30));
+  openEditor({ x, y, w, h: 26 }, s.text ?? '', (v) => {
+    const cur = shapeOf(id);
+    if (!cur || v === cur.text) return null;
+    checkpoint();
+    cur.text = v;
+    emit('doc');
+    return null;
+  });
 }
 
 // Rename the selected object: in place on the canvas when it has a box there,
@@ -1226,7 +1255,7 @@ function onWheel(ev) {
 
 // ---- keyboard ------------------------------------------------------------------
 
-const TOOL_KEYS = { v: 'select', r: 'rect', c: 'circle', n: 'line', f: 'frame', b: 'gbox', g: 'vguide', h: 'hguide', d: 'dim', s: 'stack', t: 'grid' };
+const TOOL_KEYS = { v: 'select', r: 'rect', c: 'circle', n: 'line', a: 'text', f: 'frame', b: 'gbox', g: 'vguide', h: 'hguide', d: 'dim', s: 'stack', t: 'grid' };
 
 export function deleteSelection() {
   if (!S.sel.size) return;
@@ -1326,6 +1355,7 @@ function menuFor(p) {
     one?.type === 'dim' ? { label: 'Set distance…', run: () => editDim(one.id) } : undefined,
     one?.type === 'dim' ? null : undefined,
     { label: 'Rename', key: 'F2', disabled: !one, run: renameSelection },
+    one?.type === 'text' ? { label: 'Edit text…', run: () => editText(one.id) } : undefined,
     one?.type === 'line' ? { label: 'Flip direction', run: () => { checkpoint(); if (one.flip) delete one.flip; else one.flip = true; emit('doc'); } } : undefined,
     { label: 'Copy', key: `${MOD}C`, disabled: !copyable, run: copySelection },
     { label: 'Cut', key: `${MOD}X`, disabled: !copyable, run: cutSelection },

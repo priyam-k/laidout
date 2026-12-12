@@ -339,3 +339,26 @@ test('lines: end points are exported, flipped or not', () => {
   assert.match(js, /b_y0 = 60;[^]*b_x1 = W - 10;[^]*b_y1 = 20;/);
   assert.doesNotMatch(js, /[ab]_w\b/);
 });
+
+test('text: exported from its alignment point, with a font size', () => {
+  const doc = newDoc();
+  addVar(doc, 'fs', '14');
+  createShape(doc, 'rect', { x0: 20, y0: 30, x1: 220, y1: 90, name: 'box' });
+  const t = createShape(doc, 'text', { x0: 0, y0: 0, x1: 80, y1: 22, name: 'title', ax: 'center', ay: 'middle', size: 16 });
+  t.x = { x0: 'box.x0', x1: 'box.x1' };
+  t.y = { y0: 'box.y0', h: '2*title.size' };
+  t.size = 'fs + 2';
+  const u = createShape(doc, 'rect', { x0: 0, y0: 0, x1: 10, y1: 10, name: 'under' });
+  u.y = { y0: 'title.y1 + 4', h: '10' };
+  renameEntity(doc, doc.vars[0], 'font');
+  assert.equal(t.size, 'font + 2');
+  const e = new Engine(doc);
+  assert.equal(e.errors.size, 0);
+  assert.deepEqual([e.num(t, 'size'), e.num(t, 'cx'), e.num(t, 'cy'), e.num(u, 'y0')], [16, 120, 46, 66]);
+  for (const level of ['flat', 'auto', 'chain']) {
+    const js = generate(e, { level, lang: 'js', naming: 'snake', rectFmt: 'xywh' }).text;
+    assert.match(js, /title_size = font \+ 2;/);
+    const got = new Function(`${js}; return [title_x, title_y, title_size, under_y];`)();
+    assert.deepEqual(got, [120, 46, 16, 66], level);
+  }
+});

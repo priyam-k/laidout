@@ -529,6 +529,22 @@ function gridSection(B, id) {
     h('p', { class: 'hint' }, `Place things in a cell with ${name}.cellX(i), ${name}.cellY(j), ${name}.cellW and ${name}.cellH — or drag an edge onto a cell edge.`));
 }
 
+function textSection(B, id) {
+  const input = h('input', { class: 'expr plain', type: 'text', spellcheck: 'false' });
+  input.addEventListener('focus', () => checkpoint(`text:${id}`));
+  input.addEventListener('input', () => { const s = shapeOf(id); if (s) { s.text = input.value; emit('doc'); } });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'Escape') input.blur(); });
+  B.push(() => { const s = shapeOf(id); if (s && document.activeElement !== input) input.value = s.text ?? ''; });
+  const set = (k) => (v) => mutate(id, (sh) => { sh[k] = v; });
+  return h('section', { class: 'sect' },
+    h('div', { class: 'sect-head' }, h('h3', {}, 'Text')),
+    row('text', input),
+    row('size', exprField(B, { key: `${id}:size`, get: () => shapeOf(id)?.size, set: (v) => { shapeOf(id).size = v; } }), valueTag(B, () => nice(S.engine.num(shapeOf(id), 'size')))),
+    row('across', seg(B, [['left', 'Left'], ['center', 'Center'], ['right', 'Right']], () => shapeOf(id).ax || 'left', set('ax'))),
+    row('down', seg(B, [['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']], () => shapeOf(id).ay || 'top', set('ay'))),
+    h('p', { class: 'hint' }, 'The text is placed inside its box. Formulas give the point it is drawn from (for centred text, the centre) and the font size.'));
+}
+
 function dimSection(B, id) {
   const d = shapeOf(id);
   const end = (p) => (p.id ? `${shapeOf(p.id)?.name}.${MODE_LABEL[p.anchor] || p.anchor}` : 'origin');
@@ -599,9 +615,10 @@ function buildInspector(B) {
   else out.push(axisSection(B, id, 'x'), axisSection(B, id, 'y'));
   if (s.type === 'stack') out.push(stackSection(B, id));
   if (s.type === 'grid') out.push(gridSection(B, id));
+  if (s.type === 'text') out.push(textSection(B, id));
 
   const foot = h('section', { class: 'sect foot' });
-  if (s.type === 'rect' || s.type === 'circle' || s.type === 'line') {
+  if (s.type === 'rect' || s.type === 'circle' || s.type === 'line' || s.type === 'text') {
     const sw = COLORS.map((c) => {
       const b = h('button', { class: `swatch c-${c}`, type: 'button', title: c, 'aria-label': `Colour ${c}`, onclick: () => mutate(id, (sh) => { sh.color = c; }) });
       B.push(() => b.classList.toggle('on', (shapeOf(id)?.color || 'slate') === c));
@@ -762,7 +779,7 @@ function buildFormulas(B) {
 
 const TOOLS = [
   ['select', 'select', 'Select', 'V'], null,
-  ['rect', 'rect', 'Rectangle', 'R'], ['circle', 'circle', 'Circle', 'C'], ['line', 'line', 'Line (Shift for straight)', 'N'], ['frame', 'frame', 'Frame', 'F'], null,
+  ['rect', 'rect', 'Rectangle', 'R'], ['circle', 'circle', 'Circle', 'C'], ['line', 'line', 'Line (Shift for straight)', 'N'], ['text', 'text', 'Text', 'A'], ['frame', 'frame', 'Frame', 'F'], null,
   ['gbox', 'gbox', 'Guide box', 'B'], ['vguide', 'vguide', 'Vertical guide', 'G'], ['hguide', 'hguide', 'Horizontal guide', 'H'], ['dim', 'dim', 'Dimension', 'D'], null,
   ['stack', 'stack', 'Stack (flex row / column)', 'S'], ['grid', 'grid', 'Grid', 'T'],
 ];
