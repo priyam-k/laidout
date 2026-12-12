@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>laidout</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='3' y='3' width='18' height='18' rx='4' fill='%232f5bea'/%3E%3Cpath d='M8 7v9h8' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main id="canvas" aria-label="Canvas">
+    <svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Layout drawing"></svg>
+    <input class="canvas-edit" id="canvas-edit" spellcheck="false" autocomplete="off" aria-label="Edit value">
+  </main>
+
+  <aside class="side left" aria-label="Variables and objects">
+    <div class="card head" id="brand"></div>
+    <div class="card grow" id="vars"></div>
+    <div class="card grow" id="objects"></div>
+  </aside>
+
+  <nav class="toolbar card" id="toolbar" aria-label="Tools"></nav>
+
+  <aside class="side right" aria-label="Inspector and formulas">
+    <div class="card" id="inspector"></div>
+    <div class="card grow" id="formulas"></div>
+  </aside>
+
+  <div class="controls" id="controls"></div>
+
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>

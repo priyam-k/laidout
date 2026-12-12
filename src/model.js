@@ -407,6 +407,23 @@ export class Engine {
     return out;
   }
 
+  // Does `id` (transitively) depend on any shape in `ids` other than itself?
+  dependsOnAny(id, ids) {
+    const seen = new Set([id]);
+    const todo = [id];
+    while (todo.length) {
+      const s = this.byId.get(todo.pop());
+      if (!s) continue;
+      for (const d of this.directDeps(s)) {
+        if (seen.has(d)) continue;
+        if (ids.has(d)) return true;
+        seen.add(d);
+        todo.push(d);
+      }
+    }
+    return false;
+  }
+
   // Every shape whose geometry (transitively) depends on any of `ids`.
   dependents(ids) {
     const direct = new Map(this.doc.shapes.map((s) => [s.id, this.directDeps(s)]));

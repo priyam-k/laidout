@@ -1,0 +1,1125 @@
+// Whiteboard canvas: rendering and direct manipulation.
+
+import { S, emit, checkpoint, dropCheckpoint, undo, redo, select, setTool } from './store.js';
+import {
+  Engine, isBox, isGuide, hasBox, roleOf, AXES, createShape, addChild, setAnchor, canSet,
+  adjustExpr, deleteShapes, duplicateShapes, frWeight, isNumeric, canonAnchor,
+} from './model.js';
+import { parse, print, fmtNum, neg } from './expr.js';
+import { simplify, splitBase, cost } from './simplify.js';
+
+let host, svg, editor;
+let gesture = null;
+let hover = null; // dimension-tool candidates under the cursor
+let hoverId = null;
+let dimA = null;
+let snapViz = [];
+let note = null; // short message shown next to the cursor
+let preview = null;
+let hits = []; // clickable labels from the last draw
+let spaceDown = false;
+let mouse = { x: 0, y: 0 };
+
+const CH = 6.62; // width of one 11px monospace character
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const X = (x) => x * S.view.z + S.view.x;
+const Y = (y) => y * S.view.z + S.view.y;
+const toWorld = (sx, sy) => ({ x: (sx - S.view.x) / S.view.z, y: (sy - S.view.y) / S.view.z });
+const evPos = (ev) => {
+  const r = host.getBoundingClientRect();
+  return { x: ev.clientX - r.left, y: ev.clientY - r.top };
+};
+const nice = (v) => fmtNum(v, 2);
+const shapeOf = (id) => S.engine.byId.get(id);
+
+export function initCanvas(el) {
+  host = el;
+  svg = host.querySelector('svg');
+  editor = host.querySelector('.canvas-edit');
+  host.addEventListener('pointerdown', onDown);
+  host.addEventListener('pointermove', onMove);
+  host.addEventListener('pointerup', onUp);
+  host.addEventListener('pointercancel', onUp);
+  host.addEventListener('dblclick', onDblClick);
+  host.addEventListener('wheel', onWheel, { passive: false });
+  host.addEventListener('contextmenu', (e) => e.preventDefault());
+  window.addEventListener('keydown', onKey);
+  window.addEventListener('keyup', (e) => { if (e.code === 'Space') { spaceDown = false; cursor(); } });
+  new ResizeObserver(draw).observe(host);
+  editor.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') commitEditor();
+    if (e.key === 'Escape') closeEditor();
+  });
+  editor.addEventListener('blur', () => { if (editor.dataset.open) commitEditor(true); });
+  draw();
+}
+
+// ---- view -------------------------------------------------------------------
+
+export function zoomBy(f, cx = host.clientWidth / 2, cy = host.clientHeight / 2) {
+  const v = S.view;
+  const z = Math.min(8, Math.max(0.1, v.z * f));
+  const w = toWorld(cx, cy);
+  v.z = z;
+  v.x = cx - w.x * z;
+  v.y = cy - w.y * z;
+  emit('view');
+}
+
+export function fitView() {
+  const E = S.engine;
+  let bb = null;
+  for (const s of S.doc.shapes) {
+    const b = E.box(s);
+    if (!b) continue;
+    bb = bb ? { x0: Math.min(bb.x0, b.x0), y0: Math.min(bb.y0, b.y0), x1: Math.max(bb.x1, b.x1), y1: Math.max(bb.y1, b.y1) } : { ...b };
+  }
+  const W = host.clientWidth, H = host.clientHeight;
+  const wide = W > 900;
+  const area = { l: wide ? 310 : 30, r: W - (wide ? 370 : 30), t: 90, b: H - 70 };
+  if (!bb) { S.view = { x: area.l + 40, y: area.t + 30, z: 1 }; emit('view'); return; }
+  const w = Math.max(1, bb.x1 - bb.x0), h = Math.max(1, bb.y1 - bb.y0);
+  const z = Math.min(1.5, Math.max(0.1, Math.min((area.r - area.l - 60) / w, (area.b - area.t - 60) / h)));
+  S.view = { z, x: (area.l + area.r) / 2 - (bb.x0 + w / 2) * z, y: (area.t + area.b) / 2 - (bb.y0 + h / 2) * z };
+  emit('view');
+}
+
+// ---- drawing ----------------------------------------------------------------
+
+const line = (x1, y1, x2, y2, cls) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" class="${cls}"/>`;
+const text = (x, y, s, cls, anchor = 'start') => `<text x="${x}" y="${y}" class="${cls}" text-anchor="${anchor}">${esc(s)}</text>`;
+
+function pill(cx, cy, label, cls, hit) {
+  const w = label.length * CH + 12, h = 18;
+  const x = Math.round(cx - w / 2), y = Math.round(cy - h / 2);
+  if (hit) hits.push({ ...hit, rect: { x, y, w, h } });
+  return `<g class="pill ${cls}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="5"/>${text(x + w / 2, y + 12.5, label, '', 'middle')}</g>`;
+}
+
+// A dimension line between world coordinates a and b along `axis`, drawn at
+// world coordinate `perp` on the other axis.
+function dimLine(axis, a, b, perp, label, cls, ext, hit) {
+  const pt = (u, v) => (axis === 'x' ? [X(u), Y(v)] : [X(v), Y(u)]);
+  const [x1, y1] = pt(a, perp);
+  const [x2, y2] = pt(b, perp);
+  const cap = (x, y) => (axis === 'x' ? line(x, y - 4, x, y + 4, 'dim-line') : line(x - 4, y, x + 4, y, 'dim-line'));
+  let out = `<g class="dim ${cls}">`;
+  if (ext) {
+    ext.forEach((from, i) => {
+      if (from == null) return;
+      const [ex, ey] = pt(i ? b : a, from);
+      const [tx, ty] = i ? [x2, y2] : [x1, y1];
+      out += line(ex, ey, tx, ty, 'dim-ext');
+    });
+  }
+  out += line(x1, y1, x2, y2, 'dim-line') + cap(x1, y1) + cap(x2, y2) + '</g>';
+  const len = Math.abs(axis === 'x' ? x2 - x1 : y2 - y1);
+  const lw = label.length * CH + 12;
+  let cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
+  if (axis === 'x' && len < lw + 10) cy -= 14;
+  if (axis === 'y' && len < 26) cx += lw / 2 + 8;
+  out += pill(cx, cy, label, cls, hit);
+  if (hit) hits.push({ ...hit, line: true, rect: axis === 'x' ? { x: Math.min(x1, x2), y: y1 - 5, w: len, h: 10 } : { x: x1 - 5, y: Math.min(y1, y2), w: 10, h: len } });
+  return out;
+}
+
+function perpRange(p, axis) {
+  // extent of an anchor's owner on the other axis, for extension lines
+  if (!p.id) return null;
+  const s = shapeOf(p.id);
+  const b = s && S.engine.box(s);
+  if (!b) return null;
+  return axis === 'x' ? [b.y0, b.y1] : [b.x0, b.x1];
+}
+
+export function dimGeometry(d) {
+  const E = S.engine;
+  const a = E.anchorNum(d.a), b = E.anchorNum(d.b);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  const ra = perpRange(d.a, d.axis), rb = perpRange(d.b, d.axis);
+  const base = ra ? ra[0] : rb ? rb[0] : 0;
+  const perp = base + d.offset;
+  const near = (r) => (r ? (Math.abs(perp - r[0]) < Math.abs(perp - r[1]) ? r[0] : r[1]) : null);
+  const inside = (r) => r && perp >= r[0] && perp <= r[1];
+  return { a, b, perp, base, ext: [inside(ra) ? null : near(ra), inside(rb) ? null : near(rb)] };
+}
+
+export function dimLabel(d) {
+  const E = S.engine;
+  let v;
+  try { v = E.val(d, 'value'); } catch { return { text: '?', formula: null, value: NaN }; }
+  let formula = null;
+  try {
+    const ast = flatten(E.def(d, 'value'));
+    const simple = simplify(v < 0 ? neg(ast) : ast);
+    const f = print(simple);
+    if (!isNumeric(f) && cost(simple) <= 7) formula = f;
+  } catch { /* fall back to the number */ }
+  const n = nice(Math.abs(v));
+  return { text: formula && formula.length <= 22 ? `${formula} = ${n}` : n, formula, value: Math.abs(v) };
+}
+
+// Substitute references until only variables remain (for display).
+function flatten(ast, depth = 0) {
+  if (depth > 60) throw new Error('deep');
+  const E = S.engine;
+  const go = (n) => {
+    if (n.t === 'ref' && !n.args) {
+      const s = E.byName.get(n.obj);
+      const a = s && canonAnchor(s, n.prop);
+      if (a) return flatten(E.def(s, a), depth + 1);
+    }
+    if (n.t === 'bin') return { ...n, a: go(n.a), b: go(n.b) };
+    if (n.t === 'neg') return { ...n, a: go(n.a) };
+    if (n.args) return { ...n, args: n.args.map(go) };
+    return n;
+  };
+  return go(ast);
+}
+
+// Constraint annotations for the selected shape: each pinned anchor drawn as
+// an editable dimension.
+function annotations(s) {
+  const E = S.engine;
+  const out = [];
+  const posAnn = (axis, anchor, src, at, perp) => {
+    let ast;
+    try { ast = parse(src); } catch { return; }
+    const sb = splitBase(ast, (n) => {
+      const t = E.byName.get(n.obj);
+      if (!t || t === s || n.args) return false;
+      const a = canonAnchor(t, n.prop);
+      if (isGuide(t)) return a === axis;
+      const r = roleOf(a);
+      return !!r && r.axis === axis && r.role !== 'size';
+    });
+    if (sb) {
+      const t = E.byName.get(sb.base.obj);
+      const from = E.num(t, canonAnchor(t, sb.base.prop));
+      if (!Number.isFinite(from)) return;
+      const baseSrc = print(sb.base);
+      const sign = at < from ? -1 : 1;
+      const off = print(simplify(sign < 0 ? neg(sb.offset) : sb.offset));
+      if (Math.abs(at - from) < 0.01 && isNumeric(off)) { out.push({ link: true, axis, at, perp, text: baseSrc }); return; }
+      out.push({ axis, a: from, b: at, perp, text: off, value: off, set: (v) => setAnchor(S.doc, shapeOf(s.id), anchor, print(simplify(parse(sign < 0 ? `${baseSrc} - (${v})` : `${baseSrc} + (${v})`)))) });
+    } else {
+      if (Math.abs(at) < 0.01 && isNumeric(src)) return;
+      out.push({ axis, a: 0, b: at, perp, text: src, value: src, set: (v) => setAnchor(S.doc, shapeOf(s.id), anchor, v) });
+    }
+  };
+  if (isGuide(s)) {
+    const axis = s.type === 'vguide' ? 'x' : 'y';
+    const v = E.num(s, axis);
+    if (!Number.isFinite(v)) return out;
+    const w = toWorld(axis === 'x' ? 0 : 420, axis === 'x' ? 130 : 0);
+    posAnn(axis, axis, s.pos, v, axis === 'x' ? w.y : w.x);
+    return out;
+  }
+  const b = E.box(s);
+  if (!b) return out;
+  const z = S.view.z;
+  const st = s.parent && shapeOf(s.parent);
+  for (const axis of ['x', 'y']) {
+    const A = AXES[axis];
+    const lo = b[A.start], hi = b[A.end];
+    const otherLo = axis === 'x' ? b.y0 : b.x0, otherHi = axis === 'x' ? b.y1 : b.x1;
+    const mid = (otherLo + otherHi) / 2;
+    if (s.type === 'circle') {
+      const [k] = Object.keys(s[axis]);
+      posAnn(axis, k, s[axis][k], E.num(s, k), mid);
+      continue;
+    }
+    if (st) {
+      const main = (st.dir === 'col' ? 'y' : 'x') === axis;
+      if (!main && (st.align || 'stretch') === 'stretch') continue;
+      const src = main ? s.basis : s.cross;
+      out.push({ axis, a: lo, b: hi, perp: otherHi + 18 / z, text: src, value: src, size: true, set: (v) => setAnchor(S.doc, shapeOf(s.id), A.size, v) });
+      continue;
+    }
+    const pinned = s[axis];
+    const sizeSrc = pinned[A.size];
+    const sizeText = sizeSrc ?? nice(hi - lo);
+    const lw = sizeText.length * CH + 12;
+    out.push({ axis, a: lo, b: hi, perp: otherHi + (axis === 'x' ? 18 : 14 + lw / 2) / z, text: sizeText, value: sizeText, size: true, derived: sizeSrc == null, set: (v) => setAnchor(S.doc, shapeOf(s.id), A.size, v) });
+    const pos = Object.keys(pinned).filter((k) => roleOf(k).role !== 'size');
+    pos.forEach((k, i) => posAnn(axis, k, pinned[k], E.num(s, k), mid + ((i - (pos.length - 1) / 2) * 20) / z));
+  }
+  if (s.type === 'circle') {
+    const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
+    out.push({ axis: 'x', a: cx, b: b.x1, perp: cy, text: `r ${s.r}`, value: s.r, size: true, radius: true, set: (v) => setAnchor(S.doc, shapeOf(s.id), 'r', v) });
+  }
+  return out;
+}
+
+const COLORS = ['slate', 'blue', 'green', 'amber', 'violet', 'rose'];
+export { COLORS };
+
+export function draw() {
+  if (!svg) return;
+  const E = S.engine;
+  const W = host.clientWidth, H = host.clientHeight;
+  const z = S.view.z;
+  hits = [];
+  const P = [];
+
+  let step = 20;
+  while (step * z < 14) step *= 5;
+  host.style.backgroundSize = `${step * z}px ${step * z}px`;
+  host.style.backgroundPosition = `${S.view.x}px ${S.view.y}px`;
+
+  // origin
+  const ox = Math.round(X(0)) + 0.5, oy = Math.round(Y(0)) + 0.5;
+  P.push(line(ox, 0, ox, H, 'axis'), line(0, oy, W, oy, 'axis'), text(ox + 5, oy - 5, '0,0', 'axis-label'));
+
+  const sel = S.sel;
+  const errored = (s) => E.errors.has(s.id);
+  const rectOf = (b) => `x="${X(b.x0)}" y="${Y(b.y0)}" width="${Math.max(0, (b.x1 - b.x0) * z)}" height="${Math.max(0, (b.y1 - b.y0) * z)}"`;
+
+  for (const s of S.doc.shapes) {
+    if (s.type === 'dim') continue;
+    if (isGuide(s)) {
+      const v = E.num(s, s.type === 'vguide' ? 'x' : 'y');
+      if (!Number.isFinite(v)) continue;
+      const on = sel.has(s.id) ? ' on' : '';
+      if (s.type === 'vguide') {
+        const x = Math.round(X(v)) + 0.5;
+        P.push(line(x, 0, x, H, 'guide' + on), `<g class="guide-tag${on}"><rect x="${x + 4}" y="72" width="${s.name.length * CH + 10}" height="16" rx="4"/>${text(x + 9, 84, s.name, '')}</g>`);
+      } else {
+        const y = Math.round(Y(v)) + 0.5;
+        const lx = W > 900 ? 300 : 12;
+        P.push(line(0, y, W, y, 'guide' + on), `<g class="guide-tag${on}"><rect x="${lx}" y="${y - 20}" width="${s.name.length * CH + 10}" height="16" rx="4"/>${text(lx + 5, y - 8, s.name, '')}</g>`);
+      }
+      continue;
+    }
+    const b = E.box(s);
+    if (!b) continue;
+    const w = (b.x1 - b.x0) * z, h = (b.y1 - b.y0) * z;
+    const hov = hoverId === s.id && !sel.has(s.id) ? ' hover' : '';
+    if (s.type === 'circle') {
+      P.push(`<ellipse cx="${X((b.x0 + b.x1) / 2)}" cy="${Y((b.y0 + b.y1) / 2)}" rx="${w / 2}" ry="${h / 2}" class="sh fill c-${s.color || 'slate'}${hov}"/>`);
+      if (w > s.name.length * 6.2 + 10 && h > 20) P.push(text(X((b.x0 + b.x1) / 2), Y((b.y0 + b.y1) / 2) + 4, s.name, `name c-${s.color || 'slate'}`, 'middle'));
+      continue;
+    }
+    if (s.type === 'frame') {
+      P.push(`<rect ${rectOf(b)} class="sh frame${hov}"/>`, text(X(b.x0), Y(b.y0) - 7, s.name, 'frame-label'));
+      continue;
+    }
+    if (s.type === 'gbox') {
+      P.push(`<rect ${rectOf(b)} class="sh gbox${hov}"/>`, text(X(b.x0) + 5, Y(b.y0) - 6, s.name, 'gbox-label'));
+      continue;
+    }
+    if (s.type === 'stack' || s.type === 'grid') {
+      P.push(`<rect ${rectOf(b)} rx="3" class="sh layout${hov}"/>`, text(X(b.x1), Y(b.y0) - 6, s.name, 'layout-label', 'end'));
+      if (s.type === 'grid') {
+        const cols = Math.min(40, Math.max(0, Math.round(E.num(s, 'cols')))), rows = Math.min(40, Math.max(0, Math.round(E.num(s, 'rows'))));
+        const cw = E.num(s, 'cellW'), ch = E.num(s, 'cellH');
+        if ([cols, rows, cw, ch].every(Number.isFinite) && cw > 0 && ch > 0) {
+          for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+            let cx, cy;
+            try { cx = E.evaluate(E.fnDef(s, 'cellX').body, { i }); cy = E.evaluate(E.fnDef(s, 'cellY').body, { j }); } catch { continue; }
+            P.push(`<rect x="${X(cx)}" y="${Y(cy)}" width="${cw * z}" height="${ch * z}" rx="2" class="cell"/>`);
+            if (cw * z > 34 && ch * z > 22) P.push(text(X(cx) + 5, Y(cy) + 13, `${i},${j}`, 'cell-label'));
+          }
+        }
+      }
+      continue;
+    }
+    P.push(`<rect ${rectOf(b)} rx="3" class="sh fill c-${s.color || 'slate'}${hov}"/>`);
+    if (w > s.name.length * 6.2 + 12 && h > 20) P.push(text(X(b.x0) + 6, Y(b.y0) + 15, s.name, `name c-${s.color || 'slate'}`));
+  }
+
+  // dimensions
+  for (const d of S.doc.shapes) {
+    if (d.type !== 'dim') continue;
+    const g = dimGeometry(d);
+    if (!g) continue;
+    P.push(dimLine(d.axis, g.a, g.b, g.perp, dimLabel(d).text, 'user' + (sel.has(d.id) ? ' on' : ''), g.ext, { kind: 'dim', id: d.id }));
+  }
+
+  // selection
+  const selected = [...sel].map(shapeOf).filter(Boolean);
+  for (const s of selected) {
+    const b = E.box(s);
+    if (b) P.push(`<rect ${rectOf(b)} class="sel-box"/>`);
+  }
+  if (selected.length === 1 && !(gesture && gesture.moved)) {
+    const s = selected[0];
+    for (const a of annotations(s)) {
+      if (a.link) {
+        const [px, py] = a.axis === 'x' ? [X(a.at), Y(a.perp)] : [X(a.perp), Y(a.at)];
+        P.push(`<circle cx="${px}" cy="${py}" r="3.5" class="link-dot"><title>${esc(a.text)}</title></circle>`);
+        continue;
+      }
+      P.push(dimLine(a.axis, a.a, a.b, a.perp, a.text, 'ann' + (a.derived ? ' derived' : ''), null, { kind: 'ann', ann: a }));
+    }
+    for (const hnd of handles(s)) P.push(`<rect x="${hnd.x - 4}" y="${hnd.y - 4}" width="8" height="8" rx="2" class="handle"/>`);
+  }
+
+  // interaction overlays
+  for (const sv of snapViz) {
+    const p = sv.axis === 'x' ? Math.round(X(sv.v)) + 0.5 : Math.round(Y(sv.v)) + 0.5;
+    P.push(sv.axis === 'x' ? line(p, 0, p, H, 'snap') : line(0, p, W, p, 'snap'));
+    if (sv.label) P.push(sv.axis === 'x' ? pill(p, mouse.y - 26, sv.label, 'snap-pill') : pill(mouse.x + 30 + sv.label.length * CH / 2, p, sv.label, 'snap-pill'));
+  }
+  if (note) P.push(pill(mouse.x, mouse.y + 30, note, 'note-pill'));
+  if (preview) {
+    const b = preview;
+    if (b.type === 'circle') {
+      const r = Math.min(b.x1 - b.x0, b.y1 - b.y0) / 2;
+      P.push(`<circle cx="${X((b.x0 + b.x1) / 2)}" cy="${Y((b.y0 + b.y1) / 2)}" r="${r * z}" class="preview"/>`);
+    } else if (b.type === 'marquee') P.push(`<rect ${rectOf(b)} class="marquee"/>`);
+    else P.push(`<rect ${rectOf(b)} rx="3" class="preview"/>`);
+    if (b.type !== 'marquee') P.push(pill(X((b.x0 + b.x1) / 2), Y(b.y1) + 16, `${nice(b.x1 - b.x0)} × ${nice(b.y1 - b.y0)}`, 'size-pill'));
+  }
+  if (S.tool === 'dim') {
+    const mark = (c, axis, cls) => {
+      if (!c) return;
+      const r = c.range || (axis === 'x' ? [toWorld(0, 0).y, toWorld(0, H).y] : [toWorld(0, 0).x, toWorld(W, 0).x]);
+      P.push(axis === 'x' ? line(X(c.v), Y(r[0]), X(c.v), Y(r[1]), cls) : line(X(r[0]), Y(c.v), X(r[1]), Y(c.v), cls));
+    };
+    if (dimA) { mark(dimA.x, 'x', 'pick on'); mark(dimA.y, 'y', 'pick on'); }
+    if (hover) {
+      const pair = dimA && pickPair(dimA, hover);
+      if (pair) {
+        const w = toWorld(mouse.x, mouse.y);
+        mark(pair.b, pair.axis, 'pick');
+        P.push(dimLine(pair.axis, pair.a.v, pair.b.v, pair.axis === 'x' ? w.y : w.x, nice(Math.abs(pair.b.v - pair.a.v)), 'user on', null, null));
+      } else if (!dimA) { mark(hover.x, 'x', 'pick'); mark(hover.y, 'y', 'pick'); }
+    }
+  }
+  if ((S.tool === 'vguide' || S.tool === 'hguide') && !gesture) {
+    P.push(S.tool === 'vguide' ? line(mouse.x, 0, mouse.x, H, 'guide ghost') : line(0, mouse.y, W, mouse.y, 'guide ghost'));
+  }
+  svg.innerHTML = P.join('');
+}
+
+// ---- hit testing --------------------------------------------------------------
+
+function handles(s) {
+  const b = S.engine.box(s);
+  if (!b) return [];
+  const xs = [X(b.x0), X((b.x0 + b.x1) / 2), X(b.x1)], ys = [Y(b.y0), Y((b.y0 + b.y1) / 2), Y(b.y1)];
+  const out = [];
+  const add = (hx, hy) => out.push({ hx, hy, x: xs[hx + 1], y: ys[hy + 1] });
+  if (s.type === 'circle') {
+    add(1, 0); add(0, 1);
+    if (s.x.cx && s.y.cy) { add(-1, 0); add(0, -1); }
+    return out;
+  }
+  if (s.parent) {
+    if (canSet(S.doc, s, 'w')) add(1, 0);
+    if (canSet(S.doc, s, 'h')) add(0, 1);
+    return out;
+  }
+  for (const hx of [-1, 0, 1]) for (const hy of [-1, 0, 1]) if (hx || hy) add(hx, hy);
+  return out;
+}
+
+const inRect = (p, r, pad = 0) => p.x >= r.x - pad && p.x <= r.x + r.w + pad && p.y >= r.y - pad && p.y <= r.y + r.h + pad;
+
+function hitShape(p) {
+  const E = S.engine;
+  const t = 5 / S.view.z;
+  const sp = { x: X(p.x), y: Y(p.y) };
+  for (const h of hits) if (h.kind === 'dim' && inRect(sp, h.rect, 1)) return shapeOf(h.id);
+  let best = null, bestArea = Infinity;
+  for (let i = S.doc.shapes.length - 1; i >= 0; i--) {
+    const s = S.doc.shapes[i];
+    if (s.type === 'vguide') { if (Math.abs(E.num(s, 'x') - p.x) <= t) return s; continue; }
+    if (s.type === 'hguide') { if (Math.abs(E.num(s, 'y') - p.y) <= t) return s; continue; }
+    const b = E.box(s);
+    if (!b) continue;
+    const inside = p.x >= b.x0 - t && p.x <= b.x1 + t && p.y >= b.y0 - t && p.y <= b.y1 + t;
+    const label = s.type === 'frame' && p.x >= b.x0 && p.x <= b.x0 + (s.name.length * 7) / S.view.z && p.y >= b.y0 - 20 / S.view.z && p.y <= b.y0;
+    if (!inside && !label) continue;
+    let area = (b.x1 - b.x0) * (b.y1 - b.y0);
+    if (s.type === 'circle') {
+      const rx = (b.x1 - b.x0) / 2 + t, ry = (b.y1 - b.y0) / 2 + t;
+      const dx = p.x - (b.x0 + b.x1) / 2, dy = p.y - (b.y0 + b.y1) / 2;
+      if ((dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) > 1) continue;
+    }
+    if (s.type === 'frame' && !label) {
+      const deep = p.x > b.x0 + t && p.x < b.x1 - t && p.y > b.y0 + t && p.y < b.y1 - t;
+      if (deep) continue;
+      area = 0;
+    }
+    if (s.type === 'gbox' || s.type === 'stack' || s.type === 'grid') {
+      const deep = p.x > b.x0 + t && p.x < b.x1 - t && p.y > b.y0 + t && p.y < b.y1 - t;
+      if (deep) area = area * 4 + 1e6; // interior counts, but anything inside wins
+      else area = 0;
+    }
+    if (area < bestArea) { best = s; bestArea = area; }
+  }
+  return best;
+}
+
+// Anchors near a point, one per axis, for the dimension tool.
+function anchorsAt(p) {
+  const E = S.engine;
+  const t = 7 / S.view.z;
+  const best = { x: null, y: null };
+  const offer = (axis, cand, dist) => {
+    if (dist > t) return;
+    if (!best[axis] || dist < best[axis].dist) best[axis] = { ...cand, dist };
+  };
+  offer('x', { id: null, anchor: 'x', v: 0 }, Math.abs(p.x) + t * 0.5);
+  offer('y', { id: null, anchor: 'y', v: 0 }, Math.abs(p.y) + t * 0.5);
+  for (const s of S.doc.shapes) {
+    if (s.type === 'vguide') { const v = E.num(s, 'x'); offer('x', { id: s.id, anchor: 'x', v }, Math.abs(p.x - v)); continue; }
+    if (s.type === 'hguide') { const v = E.num(s, 'y'); offer('y', { id: s.id, anchor: 'y', v }, Math.abs(p.y - v)); continue; }
+    const b = E.box(s);
+    if (!b) continue;
+    const inY = p.y >= b.y0 - t && p.y <= b.y1 + t, inX = p.x >= b.x0 - t && p.x <= b.x1 + t;
+    if (inY) {
+      offer('x', { id: s.id, anchor: 'x0', v: b.x0, range: [b.y0, b.y1] }, Math.abs(p.x - b.x0));
+      offer('x', { id: s.id, anchor: 'x1', v: b.x1, range: [b.y0, b.y1] }, Math.abs(p.x - b.x1));
+      offer('x', { id: s.id, anchor: 'cx', v: (b.x0 + b.x1) / 2, range: [b.y0, b.y1] }, Math.abs(p.x - (b.x0 + b.x1) / 2) + t * 0.4);
+    }
+    if (inX) {
+      offer('y', { id: s.id, anchor: 'y0', v: b.y0, range: [b.x0, b.x1] }, Math.abs(p.y - b.y0));
+      offer('y', { id: s.id, anchor: 'y1', v: b.y1, range: [b.x0, b.x1] }, Math.abs(p.y - b.y1));
+      offer('y', { id: s.id, anchor: 'cy', v: (b.y0 + b.y1) / 2, range: [b.x0, b.x1] }, Math.abs(p.y - (b.y0 + b.y1) / 2) + t * 0.4);
+    }
+  }
+  return best.x || best.y ? best : null;
+}
+
+function pickPair(A, B) {
+  let best = null;
+  for (const axis of ['x', 'y']) {
+    const a = A[axis], b = B[axis];
+    if (!a || !b || (a.id === b.id && a.anchor === b.anchor)) continue;
+    const len = Math.abs(b.v - a.v);
+    if (len < 0.5) continue;
+    if (!best || len > best.len) best = { axis, a, b, len };
+  }
+  return best;
+}
+
+// ---- snapping -----------------------------------------------------------------
+
+function snapTargets(exclude) {
+  const E = S.engine;
+  const out = { x: [{ v: 0, expr: '0', origin: true }], y: [{ v: 0, expr: '0', origin: true }] };
+  for (const s of S.doc.shapes) {
+    if (exclude.has(s.id) || s.type === 'dim') continue;
+    if (s.type === 'vguide') { out.x.push({ v: E.num(s, 'x'), expr: `${s.name}.x`, guide: true }); continue; }
+    if (s.type === 'hguide') { out.y.push({ v: E.num(s, 'y'), expr: `${s.name}.y`, guide: true }); continue; }
+    const b = E.box(s);
+    if (!b) continue;
+    out.x.push({ v: b.x0, expr: `${s.name}.x0` }, { v: b.x1, expr: `${s.name}.x1` }, { v: (b.x0 + b.x1) / 2, expr: `${s.name}.cx`, center: true });
+    out.y.push({ v: b.y0, expr: `${s.name}.y0` }, { v: b.y1, expr: `${s.name}.y1` }, { v: (b.y0 + b.y1) / 2, expr: `${s.name}.cy`, center: true });
+    if (s.type === 'grid') {
+      const cols = Math.min(40, Math.round(E.num(s, 'cols'))), rows = Math.min(40, Math.round(E.num(s, 'rows')));
+      const cw = E.num(s, 'cellW'), ch = E.num(s, 'cellH');
+      try {
+        for (let i = 0; i < cols; i++) {
+          const v = E.evaluate(E.fnDef(s, 'cellX').body, { i });
+          out.x.push({ v, expr: `${s.name}.cellX(${i})`, guide: true }, { v: v + cw, expr: `${s.name}.cellX(${i}) + ${s.name}.cellW`, guide: true });
+        }
+        for (let j = 0; j < rows; j++) {
+          const v = E.evaluate(E.fnDef(s, 'cellY').body, { j });
+          out.y.push({ v, expr: `${s.name}.cellY(${j})`, guide: true }, { v: v + ch, expr: `${s.name}.cellY(${j}) + ${s.name}.cellH`, guide: true });
+        }
+      } catch { /* invalid grid */ }
+    }
+  }
+  for (const axis of ['x', 'y']) out[axis] = out[axis].filter((c) => Number.isFinite(c.v));
+  return out;
+}
+
+// Best snap for a set of {anchor, v} probes against the candidates of one axis.
+function snap(probes, cands) {
+  const t = 6 / S.view.z;
+  let best = null;
+  for (const pr of probes) for (const c of cands) {
+    if (!pr.any && !!c.center !== !!pr.center) continue;
+    const d = c.v - pr.v;
+    const score = Math.abs(d) + (c.guide ? -0.2 : 0) + (c.center || pr.center ? 0.3 : 0) + (c.origin ? 0.1 : 0);
+    if (Math.abs(d) <= t && (!best || score < best.score)) best = { d, cand: c, anchor: pr.anchor, score };
+  }
+  return best;
+}
+
+// ---- editing geometry ---------------------------------------------------------
+
+const GEO = ['x', 'y', 'pos', 'r', 'basis', 'cross'];
+const restore = (s, base) => { for (const k of GEO) if (k in base) s[k] = typeof base[k] === 'object' ? { ...base[k] } : base[k]; };
+
+// Apply a numeric change to one axis of a shape, starting from `base`.
+// mode: 'move' | 'start' | 'end'. Returns false if that axis is driven by
+// expressions with no free number to change.
+function adjustAxis(s, base, axis, mode, d) {
+  if (isGuide(s)) {
+    if ((s.type === 'vguide') !== (axis === 'x') || mode !== 'move') return false;
+    const v = adjustExpr(base.pos, d);
+    if (v == null) return false;
+    s.pos = v;
+    return true;
+  }
+  if (s.type === 'dim') return false;
+  if (s.parent) {
+    if (mode !== 'end') return false;
+    const st = shapeOf(s.parent);
+    const main = (st.dir === 'col' ? 'y' : 'x') === axis;
+    const key = main ? 'basis' : 'cross';
+    if (!canSet(S.doc, s, AXES[axis].size) || (main && frWeight(base.basis) !== null)) return false;
+    const v = adjustExpr(base[key], (st.align === 'center' && !main) ? 2 * d : d);
+    if (v == null) return false;
+    s[key] = v;
+    return true;
+  }
+  const A = AXES[axis];
+  const pinned = base[axis];
+  const plan = [];
+  if (s.type === 'circle') {
+    if (mode !== 'move') return false;
+    plan.push([Object.keys(pinned)[0], d]);
+  } else if (mode === 'move') {
+    for (const k in pinned) if (k !== A.size) plan.push([k, d]);
+  } else {
+    const has = (r) => A[r] in pinned;
+    const end = mode === 'end';
+    if (has('start') && has('size')) { if (!end) plan.push([A.start, d]); plan.push([A.size, end ? d : -d]); }
+    else if (has('start') && has('end')) plan.push([end ? A.end : A.start, d]);
+    else if (has('center') && has('size')) plan.push([A.size, end ? 2 * d : -2 * d]);
+    else if (has('end') && has('size')) { if (end) plan.push([A.end, d]); plan.push([A.size, end ? d : -d]); }
+    else return false;
+  }
+  const next = { ...pinned };
+  for (const [k, delta] of plan) {
+    const v = adjustExpr(pinned[k], delta);
+    if (v == null) return false;
+    next[k] = v;
+  }
+  s[axis] = next;
+  return true;
+}
+
+// Replace symbolic pins with their current numbers (Alt-drag detaches).
+function detach(s) {
+  const b = S.engine.box(s);
+  if (isGuide(s)) { s.pos = nice(S.engine.num(s, s.type === 'vguide' ? 'x' : 'y')); return; }
+  if (!b || s.parent) return;
+  if (s.type === 'circle') {
+    s.x = { cx: nice((b.x0 + b.x1) / 2) };
+    s.y = { cy: nice((b.y0 + b.y1) / 2) };
+    return;
+  }
+  for (const axis of ['x', 'y']) {
+    const A = AXES[axis];
+    const movable = Object.keys(s[axis]).every((k) => k === A.size || adjustExpr(s[axis][k], 0) != null);
+    if (!movable) s[axis] = { [A.start]: nice(b[A.start]), [A.size]: s[axis][A.size] ?? nice(b[A.end] - b[A.start]) };
+  }
+}
+
+// Try a change that may introduce a cycle or an error; undo it if it does.
+function tryChange(id, fn) {
+  const snap0 = JSON.stringify(S.doc);
+  let ok;
+  try { ok = fn(); } catch { ok = false; }
+  if (ok !== false) {
+    const E = new Engine(S.doc);
+    const s = E.byId.get(id);
+    if (s) { if (hasBox(s)) E.box(s); else if (isGuide(s)) E.num(s, s.type === 'vguide' ? 'x' : 'y'); }
+    if (!E.errors.size || [...E.errors.keys()].every((k) => S.engine.errors.has(k))) return true;
+  }
+  S.doc = JSON.parse(snap0);
+  S.engine = new Engine(S.doc);
+  return false;
+}
+
+// ---- inline editor ------------------------------------------------------------
+
+let editorCommit = null;
+
+function openEditor(rect, value, commit) {
+  editorCommit = commit;
+  editor.dataset.open = '1';
+  editor.value = value;
+  editor.classList.remove('bad');
+  const w = Math.max(72, value.length * 7.4 + 28);
+  editor.style.cssText = `display:block;left:${rect.x + rect.w / 2 - w / 2}px;top:${rect.y + rect.h / 2 - 13}px;width:${w}px`;
+  editor.focus();
+  editor.select();
+}
+
+function closeEditor() {
+  delete editor.dataset.open;
+  editor.style.display = 'none';
+  editorCommit = null;
+  draw();
+}
+
+function commitEditor(fromBlur = false) {
+  const v = editor.value.trim();
+  const commit = editorCommit;
+  if (!commit) return;
+  const err = v ? commit(v) : null;
+  if (err && !fromBlur) {
+    editor.classList.add('bad');
+    editor.title = err;
+    return;
+  }
+  closeEditor();
+}
+
+function editAnnotation(h) {
+  const a = h.ann;
+  const id = [...S.sel][0];
+  openEditor(h.rect, a.value, (v) => {
+    if (v === a.value) return null;
+    const isFr = shapeOf(id)?.parent && frWeight(v) !== null;
+    const err = isFr ? null : S.engine.check(v);
+    if (err) return err;
+    checkpoint();
+    if (!tryChange(id, () => a.set(v))) { dropCheckpoint(); return 'That would create a circular reference'; }
+    emit('doc');
+    return null;
+  });
+}
+
+// Set the distance a dimension measures by pinning its second end to the first.
+export function applyDim(id, src) {
+  const err = S.engine.check(src);
+  if (err) return err;
+  const d = shapeOf(id);
+  const E = S.engine;
+  const va = E.anchorNum(d.a), vb = E.anchorNum(d.b);
+  const refOf = (p) => (p.id ? `${shapeOf(p.id).name}.${p.anchor}` : '0');
+  const build = (from, sign) => print(simplify(parse(sign > 0 ? `${refOf(from)} + (${src})` : `${refOf(from)} - (${src})`)));
+  const attempt = (target, from, sign) => {
+    const t = target.id && shapeOf(target.id);
+    if (!t || !canSet(S.doc, t, target.anchor)) return false;
+    return tryChange(t.id, () => {
+      const tt = S.doc.shapes.find((x) => x.id === t.id);
+      if (from.id === target.id) {
+        const ra = roleOf(from.anchor), rb = roleOf(target.anchor);
+        if (!ra || !rb) return false;
+        const roles = new Set([ra.role, rb.role]);
+        const sizeSrc = roles.has('center') ? print(simplify(parse(`2*(${src})`))) : src;
+        return setAnchor(S.doc, tt, AXES[d.axis].size, sizeSrc);
+      }
+      return setAnchor(S.doc, tt, target.anchor, build(from, sign), 'size');
+    });
+  };
+  checkpoint();
+  const fwd = vb >= va ? 1 : -1;
+  if (attempt(d.b, d.a, fwd) || attempt(d.a, d.b, -fwd)) { emit('doc'); return null; }
+  dropCheckpoint();
+  return 'Neither end can be pinned (driven by a layout, or it would be circular)';
+}
+
+export function editDim(id) {
+  const h = hits.find((x) => x.kind === 'dim' && x.id === id && !x.line);
+  const d = shapeOf(id);
+  if (!h || !d) return;
+  const lab = dimLabel(d);
+  const cur = lab.formula || nice(lab.value);
+  openEditor(h.rect, cur, (v) => (v === cur ? null : applyDim(id, v)));
+}
+
+// ---- pointer ------------------------------------------------------------------
+
+const CURSORS = { '-1,-1': 'nwse-resize', '1,1': 'nwse-resize', '1,-1': 'nesw-resize', '-1,1': 'nesw-resize', '0,-1': 'ns-resize', '0,1': 'ns-resize', '-1,0': 'ew-resize', '1,0': 'ew-resize' };
+
+function cursor(c) {
+  host.style.cursor = c || (spaceDown ? 'grab' : S.tool === 'select' ? 'default' : 'crosshair');
+}
+
+function handleAt(sp) {
+  if (S.sel.size !== 1) return null;
+  const s = shapeOf([...S.sel][0]);
+  if (!s) return null;
+  return handles(s).find((h) => Math.abs(h.x - sp.x) <= 6 && Math.abs(h.y - sp.y) <= 6) || null;
+}
+
+function startMove(p) {
+  const E = S.engine;
+  const ids = [...S.sel];
+  const set = new Set(ids);
+  const movers = ids.filter((id) => !E.dependsOnAny(id, set));
+  gesture = { type: 'move', start: p, ids: movers, bases: new Map(movers.map((id) => [id, structuredClone(shapeOf(id))])), moved: false, snap: {}, locked: {} };
+}
+
+function onDown(ev) {
+  if (ev.target === editor) return;
+  if (editor.dataset.open) commitEditor(true);
+  const sp = evPos(ev);
+  const p = toWorld(sp.x, sp.y);
+  mouse = sp;
+  try { host.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
+  if (ev.button === 1 || ev.button === 2 || spaceDown) {
+    gesture = { type: 'pan', sx: sp.x, sy: sp.y, vx: S.view.x, vy: S.view.y };
+    cursor('grabbing');
+    return;
+  }
+  if (ev.button !== 0) return;
+  const tool = S.tool;
+  if (tool === 'select') {
+    const lab = hits.find((h) => h.kind === 'ann' && !h.line && inRect(sp, h.rect));
+    if (lab) { ev.preventDefault(); editAnnotation(lab); return; }
+    const hnd = handleAt(sp);
+    if (hnd) {
+      const s = shapeOf([...S.sel][0]);
+      gesture = { type: 'resize', start: p, id: s.id, base: structuredClone(s), box: S.engine.box(s), hx: hnd.hx, hy: hnd.hy, moved: false, snap: {} };
+      return;
+    }
+    const s = hitShape(p);
+    if (!s) {
+      if (!ev.shiftKey && S.sel.size) select([]);
+      gesture = { type: 'marquee', start: p };
+      return;
+    }
+    if (ev.shiftKey) {
+      if (S.sel.has(s.id)) S.sel.delete(s.id); else S.sel.add(s.id);
+      emit('sel');
+      return;
+    }
+    if (!S.sel.has(s.id)) select([s.id]);
+    if (s.type === 'dim') { gesture = { type: 'dimdrag', id: s.id, start: p, offset: s.offset, moved: false }; return; }
+    startMove(p);
+    return;
+  }
+  if (tool === 'dim') {
+    const c = anchorsAt(p);
+    if (!c) { dimA = null; draw(); return; }
+    if (!dimA) { dimA = c; draw(); return; }
+    const pair = pickPair(dimA, c);
+    if (!pair) { dimA = c; draw(); return; }
+    checkpoint();
+    const ra = perpRange(pair.a, pair.axis), rb = perpRange(pair.b, pair.axis);
+    const base = ra ? ra[0] : rb ? rb[0] : 0;
+    const strip = (c2) => ({ id: c2.id, anchor: c2.anchor });
+    const d = createShape(S.doc, 'dim', { a: strip(pair.a), b: strip(pair.b), axis: pair.axis, offset: Math.round((pair.axis === 'x' ? p.y : p.x) - base) });
+    dimA = null; hover = null;
+    S.tool = 'select';
+    S.sel = new Set([d.id]);
+    emit('doc'); emit('tool');
+    editDim(d.id);
+    return;
+  }
+  if (tool === 'vguide' || tool === 'hguide') {
+    gesture = { type: 'guide', axis: tool === 'vguide' ? 'x' : 'y', targets: snapTargets(new Set()) };
+    onMove(ev);
+    return;
+  }
+  // shape creation
+  const targets = snapTargets(new Set());
+  const sx = snap([{ v: p.x }], targets.x), sy = snap([{ v: p.y }], targets.y);
+  gesture = { type: 'create', tool, targets, p0: { x: sx ? sx.cand.v : Math.round(p.x), y: sy ? sy.cand.v : Math.round(p.y) }, s0: { x: sx?.cand, y: sy?.cand }, s1: {}, sp0: sp, moved: false };
+}
+
+function onMove(ev) {
+  const sp = evPos(ev);
+  const p = toWorld(sp.x, sp.y);
+  mouse = sp;
+  const g = gesture;
+  if (!g) {
+    if (S.tool === 'dim') { hover = anchorsAt(p); draw(); return; }
+    if (S.tool === 'vguide' || S.tool === 'hguide') { draw(); return; }
+    if (S.tool === 'select') {
+      const hnd = handleAt(sp);
+      const lab = hits.find((h) => h.kind === 'ann' && !h.line && inRect(sp, h.rect));
+      const s = hnd || lab ? null : hitShape(p);
+      cursor(hnd ? CURSORS[`${hnd.hx},${hnd.hy}`] : lab ? 'text' : s ? 'move' : null);
+      const id = s ? s.id : null;
+      if (id !== hoverId) { hoverId = id; draw(); }
+    }
+    return;
+  }
+  if (g.type === 'pan') {
+    S.view.x = g.vx + sp.x - g.sx;
+    S.view.y = g.vy + sp.y - g.sy;
+    emit('view');
+    return;
+  }
+  const dx = p.x - g.start?.x, dy = p.y - g.start?.y;
+  const far = () => Math.hypot(dx, dy) * S.view.z > 3;
+
+  if (g.type === 'move') {
+    if (!g.moved) {
+      if (!far()) return;
+      g.moved = true;
+      checkpoint();
+      if (ev.altKey) {
+        for (const id of g.ids) detach(shapeOf(id));
+        S.engine = new Engine(S.doc);
+        g.bases = new Map(g.ids.map((id) => [id, structuredClone(shapeOf(id))]));
+      }
+      const excl = new Set([...S.sel, ...S.engine.dependents(new Set(S.sel))]);
+      g.targets = snapTargets(excl);
+      const only = g.ids.length === 1 && shapeOf(g.ids[0]);
+      g.probe = only && !only.parent ? (isGuide(only) ? { guide: S.engine.num(only, only.type === 'vguide' ? 'x' : 'y') } : S.engine.box(only)) : null;
+    }
+    let mx = Math.round(dx), my = Math.round(dy);
+    g.snap = {};
+    if (g.probe && !ev.metaKey && !ev.ctrlKey) {
+      const b = g.probe;
+      const s = shapeOf(g.ids[0]);
+      const probes = (axis) => {
+        if (b.guide != null) return (s.type === 'vguide') === (axis === 'x') ? [{ anchor: axis, any: true, v: b.guide + (axis === 'x' ? dx : dy) }] : [];
+        const A = AXES[axis], d = axis === 'x' ? dx : dy;
+        return [{ anchor: A.start, v: b[A.start] + d }, { anchor: A.end, v: b[A.end] + d }, { anchor: A.center, v: (b[A.start] + b[A.end]) / 2 + d, center: true }];
+      };
+      const hx = snap(probes('x'), g.targets.x), hy = snap(probes('y'), g.targets.y);
+      if (hx) { mx = dx + hx.d; g.snap.x = hx; }
+      if (hy) { my = dy + hy.d; g.snap.y = hy; }
+    }
+    g.locked = {};
+    for (const id of g.ids) {
+      const s = shapeOf(id), base = g.bases.get(id);
+      restore(s, base);
+      if (!adjustAxis(s, base, 'x', 'move', mx)) g.locked.x = true;
+      if (!adjustAxis(s, base, 'y', 'move', my)) g.locked.y = true;
+    }
+    note = null;
+    if (g.ids.length === 1 && (g.locked.x || g.locked.y)) {
+      const s = shapeOf(g.ids[0]);
+      const st = s.parent && shapeOf(s.parent);
+      const axes = ['x', 'y'].filter((a) => g.locked[a] && !(isGuide(s) && (s.type === 'vguide') !== (a === 'x')));
+      if (st) note = `placed by ${st.name}`;
+      else if (axes.length) note = `${axes.join(' and ')} driven by a formula · Alt-drag to detach`;
+    }
+    snapViz = ['x', 'y'].filter((a) => g.snap[a] && !(g.ids.length === 1 && g.locked[a])).map((a) => ({ axis: a, v: g.snap[a].cand.v, label: S.attach && !g.snap[a].cand.origin ? `= ${g.snap[a].cand.expr}` : null }));
+    emit('doc');
+    return;
+  }
+
+  if (g.type === 'resize') {
+    if (!g.moved) {
+      if (!far()) return;
+      g.moved = true;
+      checkpoint();
+      g.targets = snapTargets(new Set([g.id, ...S.engine.dependents(new Set([g.id]))]));
+    }
+    const s = shapeOf(g.id);
+    restore(s, g.base);
+    g.snap = {};
+    snapViz = [];
+    if (s.type === 'circle') {
+      const centered = s.x.cx && s.y.cy;
+      const d = g.hx ? g.hx * dx : g.hy * dy;
+      const v = adjustExpr(g.base.r, Math.round(centered ? d : d / 2));
+      if (v != null && (!isNumeric(v) || parseFloat(v) >= 1)) s.r = v;
+    } else {
+      for (const axis of ['x', 'y']) {
+        const hd = axis === 'x' ? g.hx : g.hy;
+        if (!hd) continue;
+        const A = AXES[axis];
+        const edge = hd < 0 ? A.start : A.end;
+        let d = axis === 'x' ? dx : dy;
+        const hit = ev.metaKey || ev.ctrlKey || s.parent ? null : snap([{ anchor: edge, v: g.box[edge] + d }], g.targets[axis]);
+        if (hit) d += hit.d; else d = Math.round(d);
+        const size = g.box[A.end] - g.box[A.start];
+        if (size + (hd < 0 ? -d : d) < 1) d = hd < 0 ? size - 1 : 1 - size;
+        if (adjustAxis(s, g.base, axis, hd < 0 ? 'start' : 'end', d) && hit) {
+          g.snap[axis] = hit;
+          snapViz.push({ axis, v: hit.cand.v, label: S.attach && !hit.cand.origin ? `= ${hit.cand.expr}` : null });
+        }
+      }
+    }
+    emit('doc');
+    return;
+  }
+
+  if (g.type === 'dimdrag') {
+    const d = shapeOf(g.id);
+    if (!g.moved) { if (!far()) return; g.moved = true; checkpoint(); }
+    d.offset = Math.round(g.offset + (d.axis === 'x' ? dy : dx));
+    emit('doc');
+    return;
+  }
+
+  if (g.type === 'marquee') {
+    preview = { type: 'marquee', x0: Math.min(g.start.x, p.x), y0: Math.min(g.start.y, p.y), x1: Math.max(g.start.x, p.x), y1: Math.max(g.start.y, p.y) };
+    draw();
+    return;
+  }
+
+  if (g.type === 'guide') {
+    const raw = g.axis === 'x' ? p.x : p.y;
+    const hit = snap([{ v: raw, any: true }], g.targets[g.axis]);
+    g.v = hit ? hit.cand.v : Math.round(raw);
+    g.hit = hit;
+    snapViz = hit ? [{ axis: g.axis, v: g.v, label: S.attach && !hit.cand.origin ? `= ${hit.cand.expr}` : null }] : [];
+    if (g.axis === 'x') mouse = { x: X(g.v), y: sp.y }; else mouse = { x: sp.x, y: Y(g.v) };
+    draw();
+    return;
+  }
+
+  if (g.type === 'create') {
+    if (Math.hypot(sp.x - g.sp0.x, sp.y - g.sp0.y) > 4) g.moved = true;
+    const sx = snap([{ v: p.x }], g.targets.x), sy = snap([{ v: p.y }], g.targets.y);
+    g.s1 = { x: sx?.cand, y: sy?.cand };
+    g.p1 = { x: sx ? sx.cand.v : Math.round(p.x), y: sy ? sy.cand.v : Math.round(p.y) };
+    snapViz = [];
+    if (sx) snapViz.push({ axis: 'x', v: sx.cand.v });
+    if (sy) snapViz.push({ axis: 'y', v: sy.cand.v });
+    if (g.moved) preview = { type: g.tool, x0: Math.min(g.p0.x, g.p1.x), y0: Math.min(g.p0.y, g.p1.y), x1: Math.max(g.p0.x, g.p1.x), y1: Math.max(g.p0.y, g.p1.y) };
+    draw();
+  }
+}
+
+function attachAfter(g, id, keep) {
+  if (!S.attach) return;
+  for (const axis of ['x', 'y']) {
+    const hit = g.snap[axis];
+    if (!hit || hit.cand.origin || g.locked?.[axis]) continue;
+    tryChange(id, () => setAnchor(S.doc, S.doc.shapes.find((x) => x.id === id), hit.anchor, hit.cand.expr, keep));
+  }
+}
+
+function onUp(ev) {
+  const g = gesture;
+  gesture = null;
+  note = null;
+  snapViz = [];
+  preview = null;
+  cursor();
+  if (!g) return;
+  const sp = evPos(ev);
+  const p = toWorld(sp.x, sp.y);
+
+  if (g.type === 'move' && g.moved) {
+    if (g.ids.length === 1 && g.probe) attachAfter(g, g.ids[0], 'size');
+    emit('doc');
+    return;
+  }
+  if (g.type === 'resize' && g.moved) {
+    const s = shapeOf(g.id);
+    if (s && isBox(s) && !s.parent) attachAfter(g, g.id, 'opposite');
+    emit('doc');
+    return;
+  }
+  if (g.type === 'marquee') {
+    const b = { x0: Math.min(g.start.x, p.x), y0: Math.min(g.start.y, p.y), x1: Math.max(g.start.x, p.x), y1: Math.max(g.start.y, p.y) };
+    if ((b.x1 - b.x0) * S.view.z > 3 || (b.y1 - b.y0) * S.view.z > 3) {
+      const ids = S.doc.shapes.filter((s) => { const sb = S.engine.box(s); return sb && sb.x0 >= b.x0 && sb.x1 <= b.x1 && sb.y0 >= b.y0 && sb.y1 <= b.y1; }).map((s) => s.id);
+      select(ids, ev.shiftKey);
+    } else draw();
+    return;
+  }
+  if (g.type === 'guide') {
+    if (g.v == null) return;
+    checkpoint();
+    const s = createShape(S.doc, g.axis === 'x' ? 'vguide' : 'hguide', { pos: g.v });
+    if (g.hit && S.attach && !g.hit.cand.origin) s.pos = g.hit.cand.expr;
+    S.sel = new Set([s.id]);
+    S.tool = 'select';
+    emit('doc'); emit('tool');
+    return;
+  }
+  if (g.type === 'create') {
+    checkpoint();
+    const def = { rect: [120, 80], circle: [80, 80], frame: [360, 240], gbox: [200, 120], stack: [300, 72], grid: [300, 200] }[g.tool];
+    const p1 = g.moved && g.p1 ? g.p1 : { x: g.p0.x + def[0], y: g.p0.y + def[1] };
+    const b = { x0: Math.min(g.p0.x, p1.x), y0: Math.min(g.p0.y, p1.y), x1: Math.max(g.p0.x, p1.x), y1: Math.max(g.p0.y, p1.y) };
+    if (b.x1 - b.x0 < 2) b.x1 = b.x0 + def[0];
+    if (b.y1 - b.y0 < 2) b.y1 = b.y0 + def[1];
+    const s = createShape(S.doc, g.tool, b);
+    if (S.attach && isBox(s)) {
+      for (const axis of ['x', 'y']) {
+        const A = AXES[axis];
+        const flip = p1[axis] < g.p0[axis];
+        let lo = flip ? g.s1[axis] : g.s0[axis], hi = flip ? g.s0[axis] : (g.moved ? g.s1[axis] : null);
+        if (lo?.origin) lo = null;
+        if (hi?.origin) hi = null;
+        const size = nice(b[A.end] - b[A.start]);
+        if (lo && hi) s[axis] = { [A.start]: lo.expr, [A.end]: hi.expr };
+        else if (lo) s[axis] = { [A.start]: lo.expr, [A.size]: size };
+        else if (hi) s[axis] = { [A.end]: hi.expr, [A.size]: size };
+      }
+    }
+    if (g.tool === 'stack') {
+      if (b.y1 - b.y0 > (b.x1 - b.x0) * 1.2) s.dir = 'col';
+      for (let i = 0; i < 3; i++) addChild(S.doc, s);
+    }
+    S.sel = new Set([s.id]);
+    S.tool = 'select';
+    emit('doc'); emit('tool');
+    return;
+  }
+  draw();
+}
+
+function onDblClick(ev) {
+  const sp = evPos(ev);
+  const h = hits.find((x) => x.kind === 'dim' && inRect(sp, x.rect, 2));
+  if (h) editDim(h.id);
+}
+
+function onWheel(ev) {
+  ev.preventDefault();
+  const sp = evPos(ev);
+  if (ev.ctrlKey || ev.metaKey) { zoomBy(Math.exp(-ev.deltaY * 0.01), sp.x, sp.y); return; }
+  S.view.x -= ev.deltaX;
+  S.view.y -= ev.deltaY;
+  emit('view');
+}
+
+// ---- keyboard ------------------------------------------------------------------
+
+const TOOL_KEYS = { v: 'select', r: 'rect', c: 'circle', f: 'frame', b: 'gbox', g: 'vguide', h: 'hguide', d: 'dim', s: 'stack', t: 'grid' };
+
+export function deleteSelection() {
+  if (!S.sel.size) return;
+  checkpoint();
+  deleteShapes(S.doc, [...S.sel]);
+  S.sel.clear();
+  emit('doc');
+}
+
+export function duplicateSelection() {
+  if (!S.sel.size) return;
+  checkpoint();
+  const ids = duplicateShapes(S.doc, [...S.sel]);
+  S.sel = new Set(ids);
+  emit('doc');
+}
+
+function onKey(e) {
+  const t = e.target;
+  if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT') return;
+  const mod = e.metaKey || e.ctrlKey;
+  const k = e.key.toLowerCase();
+  if (e.code === 'Space') { spaceDown = true; cursor(); e.preventDefault(); return; }
+  if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+  if (mod && k === 'y') { e.preventDefault(); redo(); return; }
+  if (mod && k === 'd') { e.preventDefault(); duplicateSelection(); return; }
+  if (mod && k === 'a') { e.preventDefault(); select(S.doc.shapes.map((s) => s.id)); return; }
+  if (mod && (k === '=' || k === '+')) { e.preventDefault(); zoomBy(1.25); return; }
+  if (mod && k === '-') { e.preventDefault(); zoomBy(0.8); return; }
+  if (mod && k === '0') { e.preventDefault(); fitView(); return; }
+  if (mod) return;
+  if (k === 'escape') {
+    if (dimA) { dimA = null; draw(); return; }
+    if (S.tool !== 'select') { setTool('select'); return; }
+    select([]);
+    return;
+  }
+  if (k === 'delete' || k === 'backspace') { e.preventDefault(); deleteSelection(); return; }
+  if (k.startsWith('arrow') && S.sel.size) {
+    e.preventDefault();
+    const d = e.shiftKey ? 10 : 1;
+    const dx = k === 'arrowleft' ? -d : k === 'arrowright' ? d : 0;
+    const dy = k === 'arrowup' ? -d : k === 'arrowdown' ? d : 0;
+    checkpoint('nudge');
+    const set = new Set(S.sel);
+    for (const id of S.sel) {
+      if (S.engine.dependsOnAny(id, set)) continue;
+      const s = shapeOf(id), base = structuredClone(s);
+      if (dx) adjustAxis(s, base, 'x', 'move', dx);
+      if (dy) adjustAxis(s, base, 'y', 'move', dy);
+    }
+    emit('doc');
+    return;
+  }
+  if (TOOL_KEYS[k]) { dimA = null; setTool(TOOL_KEYS[k]); }
+}
+
+export function resetTransient() {
+  dimA = null; hover = null; hoverId = null;
+  cursor();
+}
