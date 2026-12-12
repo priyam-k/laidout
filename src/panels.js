@@ -899,7 +899,7 @@ function buildBrand(B) {
   const theme = iconBtn('moon', 'Switch theme', () => { S.theme = dark() ? 'light' : 'dark'; applyTheme(); emit('ui'); });
   B.push(() => { theme.innerHTML = icon(dark() ? 'sun' : 'moon', 16); });
   return [
-    h('div', { class: 'brand' }, h('span', { class: 'logo', html: LOGO }), h('span', {}, 'laidout')),
+    h('div', { class: 'brand' }, h('span', { class: 'logo', html: LOGO }), h('span', {}, 'LaidOut')),
     h('div', { class: 'brand-actions' }, menuBtn, theme, file),
   ];
 }

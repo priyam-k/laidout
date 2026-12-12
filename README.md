@@ -1,4 +1,4 @@
-# laidout
+# LaidOut
 
 A parametric layout whiteboard. Draw boxes, guides and circles on a canvas whose
 top-left is `0,0`, tie them together with variables and expressions, and copy
