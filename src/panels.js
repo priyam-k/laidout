@@ -865,7 +865,7 @@ function applyTheme() {
 
 // The mark: a drafting corner with a box set against it, and the origin
 // picked out in the constraint colour.
-export const LOGO = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect width="24" height="24" rx="6.500" fill="var(--accent)"/><path d="M7.500 6v10.500H18" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="11" y="6" width="7" height="7" rx="1.800" fill="#fff" fill-opacity=".92"/><circle cx="7.500" cy="16.500" r="2.300" fill="#d6246e" stroke="#fff" stroke-width="1.100"/></svg>';
+export const LOGO = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect width="24" height="24" rx="6.500" fill="var(--accent)"/><path d="M7.500 6v10.500H18" fill="none" stroke="var(--on-accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="11" y="6" width="7" height="7" rx="1.800" fill="var(--on-accent)" fill-opacity=".9"/><circle cx="7.500" cy="16.500" r="2.300" fill="#d6246e" stroke="var(--accent)" stroke-width="1.200"/></svg>';
 
 function buildBrand(B) {
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, id: 'import-file' });
