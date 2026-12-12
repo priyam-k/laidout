@@ -62,7 +62,7 @@ export function initCanvas(el) {
 
 export function zoomBy(f, cx = host.clientWidth / 2, cy = host.clientHeight / 2) {
   const v = S.view;
-  const z = Math.min(8, Math.max(0.1, v.z * f));
+  const z = Math.min(10, Math.max(0.1, v.z * f));
   const w = toWorld(cx, cy);
   v.z = z;
   v.x = cx - w.x * z;
