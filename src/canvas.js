@@ -3,7 +3,7 @@
 import { S, emit, checkpoint, dropCheckpoint, undo, redo, select, setTool } from './store.js';
 import {
   Engine, isBox, isGuide, hasBox, roleOf, AXES, createShape, addChild, setAnchor, canSet,
-  adjustExpr, deleteShapes, duplicateShapes, frWeight, isNumeric, canonAnchor, isHidden, isLocked, reorder, pasteShapes, isFree, setFree, freeAll,
+  adjustExpr, deleteShapes, duplicateShapes, frWeight, isNumeric, canonAnchor, isHidden, isLocked, reorder, pasteShapes, isFree, setFree, freeAll, validateName, renameEntity,
 } from './model.js';
 import { openMenu, showTip, hideTip, MOD } from './ui.js';
 import { parse, print, fmtNum, neg, walk } from './expr.js';
@@ -1145,7 +1145,31 @@ function onUp(ev) {
 function onDblClick(ev) {
   const sp = evPos(ev);
   const h = hits.find((x) => x.kind === 'dim' && inRect(sp, x.rect, 2));
-  if (h && !isLocked(S.doc, shapeOf(h.id))) editDim(h.id);
+  if (h) { if (!isLocked(S.doc, shapeOf(h.id))) editDim(h.id); return; }
+  const s = hitShape(toWorld(sp.x, sp.y));
+  if (s && s.type !== 'dim') { select([s.id]); renameSelection(); }
+}
+
+// Rename the selected object: in place on the canvas when it has a box there,
+// otherwise in its layers row. Every formula that mentions it follows.
+export function renameSelection() {
+  if (S.sel.size !== 1) return;
+  const s = shapeOf([...S.sel][0]);
+  const b = s && !isGuide(s) && !isHidden(S.doc, s) && S.engine.box(s);
+  if (!b) { window.dispatchEvent(new CustomEvent('laidout:rename', { detail: s?.id })); return; }
+  const w = Math.max(72, s.name.length * 7.4 + 28);
+  const x = Math.max(4, Math.min(X(b.x0), host.clientWidth - w - 4)), y = Math.max(4, Math.min(Y(b.y0), host.clientHeight - 30));
+  openEditor({ x, y, w, h: 26 }, s.name, (v) => {
+    const name = v.trim();
+    const cur = shapeOf(s.id);
+    if (!cur || name === cur.name) return null;
+    const err = validateName(S.doc, name, cur);
+    if (err) return err;
+    checkpoint();
+    renameEntity(S.doc, cur, name);
+    emit('doc');
+    return null;
+  });
 }
 
 function onWheel(ev) {
@@ -1258,6 +1282,7 @@ function menuFor(p) {
   return [
     one?.type === 'dim' ? { label: 'Set distance…', run: () => editDim(one.id) } : undefined,
     one?.type === 'dim' ? null : undefined,
+    { label: 'Rename', key: 'F2', disabled: !one, run: renameSelection },
     { label: 'Copy', key: `${MOD}C`, disabled: !copyable, run: copySelection },
     { label: 'Cut', key: `${MOD}X`, disabled: !copyable, run: cutSelection },
     paste,
@@ -1349,6 +1374,7 @@ function onKey(e) {
     return;
   }
   if (k === 'l' && S.sel.size) { toggleLock(); return; }
+  if (e.key === 'F2' && S.sel.size === 1) { e.preventDefault(); renameSelection(); return; }
   if (TOOL_KEYS[k]) { dimA = null; setTool(TOOL_KEYS[k]); }
 }
 

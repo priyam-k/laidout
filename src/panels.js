@@ -347,6 +347,8 @@ function buildObjects(B) {
       el.addEventListener('dragstart', (e) => { dragLayer = id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', s0.name); });
       el.addEventListener('dragend', () => { dragLayer = null; });
     }
+    el.dataset.id = id;
+    el.querySelector('.obj-name').addEventListener('dblclick', (e) => { e.stopPropagation(); renameRow(el, id); });
     el.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!S.sel.has(id)) select([id]); openObjectMenu(e.clientX, e.clientY); });
     const side = (e) => (e.offsetY < el.offsetHeight / 2 ? 'above' : 'below');
     el.addEventListener('dragover', (e) => { if (!dragLayer) return; e.preventDefault(); el.dataset.drop = side(e); });
@@ -390,6 +392,45 @@ function buildObjects(B) {
 const MODE_LABEL = { x0: 'x', x1: 'x1', cx: 'cx', w: 'w', y0: 'y', y1: 'y1', cy: 'cy', h: 'h' };
 const modeKey = (dict) => Object.keys(dict).sort().join(',');
 const mutate = (id, fn) => { checkpoint(); fn(shapeOf(id)); emit('doc'); };
+
+// Edit a name in place in its layers row.
+function renameRow(el, id) {
+  const label = el.querySelector('.obj-name');
+  const s = shapeOf(id);
+  if (!label || !s || el.querySelector('.obj-rename')) return;
+  const input = h('input', { class: 'obj-rename', type: 'text', spellcheck: 'false' });
+  input.value = s.name;
+  const wasDraggable = el.draggable;
+  el.draggable = false;
+  label.hidden = true;
+  label.after(input);
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    const name = input.value.trim();
+    const err = save && name !== s.name ? renameShape(id, name) : null;
+    if (err) { input.classList.add('bad'); input.title = err; return; }
+    done = true;
+    input.remove();
+    label.hidden = false;
+    el.draggable = wasDraggable;
+  };
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') finish(true);
+    else if (e.key === 'Escape') finish(false);
+    else { input.classList.remove('bad'); input.title = ''; }
+  });
+  input.addEventListener('blur', () => { finish(true); finish(false); });
+  for (const type of ['click', 'dblclick', 'pointerdown']) input.addEventListener(type, (e) => e.stopPropagation());
+  el.scrollIntoView({ block: 'nearest' });
+  input.focus();
+  input.select();
+}
+window.addEventListener('laidout:rename', (e) => {
+  const el = [...document.querySelectorAll('.obj')].find((x) => x.dataset.id === e.detail);
+  if (el) renameRow(el, e.detail);
+});
 
 function renameShape(id, name) {
   const s = shapeOf(id);

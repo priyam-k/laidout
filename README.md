@@ -84,6 +84,10 @@ referred to each other refer to the copies. Right-click an object, a layer row
 or the empty canvas for a menu (a locked object can be right-clicked to unlock
 it). Cmd/Ctrl+Z undoes.
 
+To rename an object, double-click it on the canvas or double-click its name in
+the layers list, press F2, or use Rename in the right-click menu. Formulas
+and constraints that mention it are updated.
+
 When you type a value into a dimension, the end that moves is the one that is
 free: an end already positioned by this dimension, else one placed by plain
 numbers. A fixed end is not changed to make room, and a locked end never

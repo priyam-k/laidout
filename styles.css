@@ -295,3 +295,6 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width
 .pin.free::before { background: transparent; border: 1.5px dashed var(--faint); inset: 4px; }
 .pin.over::before { background: transparent; border: 1.5px solid var(--dim); inset: 4px; }
 .pin:hover { background: var(--panel-2); }
+
+.obj-rename { flex: 1; min-width: 0; height: 22px; padding: 0 5px; border: 1px solid var(--accent); border-radius: 5px; background: var(--panel); color: var(--ink); font: 12px var(--mono); outline: none; }
+.obj-rename.bad { border-color: var(--danger); }
