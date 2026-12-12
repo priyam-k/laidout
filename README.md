@@ -58,6 +58,18 @@ Shift for all the way), lock an object in place (`L`) so it cannot be dragged
 or picked on the canvas, or hide it. Cmd/Ctrl-click on the canvas selects what
 is underneath the current selection.
 
+### Editing
+
+Cmd/Ctrl+C, X, V and D copy, cut, paste and duplicate; copies of things that
+referred to each other refer to the copies. Right-click an object, a layer row
+or the empty canvas for a menu (a locked object can be right-clicked to unlock
+it). Cmd/Ctrl+Z undoes.
+
+When you type a value into a dimension, the end that moves is the one that is
+free: an end already positioned by this dimension, else one placed by plain
+numbers. An end held by other formulas is changed only if nothing else can
+move, and a locked end never is.
+
 ### Formulas
 
 The panel on the right regenerates as you edit.
@@ -83,4 +95,5 @@ or `box.x` naming.
 | `src/codegen.js` | formula generation (levels, formats, languages) |
 | `src/canvas.js` | drawing, dragging, snapping, dimension tool |
 | `src/panels.js` | variables, objects, inspector, formulas, toolbar |
+| `src/ui.js` | hover tips and the context menu |
 | `src/store.js` | app state, undo history, local storage |

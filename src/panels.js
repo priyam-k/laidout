@@ -14,7 +14,7 @@ import { BUILTINS, fmtNum, isIdent } from './expr.js';
 import { generate, isExported } from './codegen.js';
 import { icon, TYPE_ICON } from './icons.js';
 import { demoDoc } from './examples.js';
-import { zoomBy, fitView, deleteSelection, duplicateSelection, applyDim, dimLabel, COLORS, toggleLock, arrange, eqShapes } from './canvas.js';
+import { zoomBy, fitView, deleteSelection, duplicateSelection, applyDim, dimLabel, COLORS, toggleLock, arrange, eqShapes, openObjectMenu } from './canvas.js';
 
 const nice = (v) => (Number.isFinite(v) ? fmtNum(v, 2) : '—');
 const shapeOf = (id) => S.engine.byId.get(id);
@@ -315,6 +315,7 @@ function buildObjects(B) {
       el.addEventListener('dragstart', (e) => { dragLayer = id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', s0.name); });
       el.addEventListener('dragend', () => { dragLayer = null; });
     }
+    el.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!S.sel.has(id)) select([id]); openObjectMenu(e.clientX, e.clientY); });
     const side = (e) => (e.offsetY < el.offsetHeight / 2 ? 'above' : 'below');
     el.addEventListener('dragover', (e) => { if (!dragLayer) return; e.preventDefault(); el.dataset.drop = side(e); });
     el.addEventListener('dragleave', () => { delete el.dataset.drop; });

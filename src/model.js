@@ -8,7 +8,7 @@
 // evaluated numerically or turned into formulas.
 
 import {
-  parse, print, transform, walk, isConst, constValue, applyBin, fmtNum, renameIdent,
+  parse, print, transform, walk, isConst, constValue, applyBin, fmtNum, renameIdent, renameMany,
   num, ref, add, sub, mul, div, neg, BUILTINS, ExprError, isIdent,
 } from './expr.js';
 import { simplify } from './simplify.js';
@@ -739,6 +739,36 @@ export function duplicateShapes(doc, ids) {
     out.push(c.id);
   }
   return out;
+}
+
+// Insert copies of `items` (plain shape objects, e.g. from the clipboard).
+// References between the copies follow the copies; references to anything
+// else are kept if it still exists. Returns the new ids.
+export function pasteShapes(doc, items, dx = 0, dy = 0) {
+  const ids = new Map(), names = new Map();
+  const fresh = items.map((it) => {
+    const c = structuredClone(it);
+    c.id = uid();
+    ids.set(it.id, c.id);
+    return c;
+  });
+  fresh.forEach((c, i) => {
+    const name = uniqueName(doc, c.name);
+    if (name !== c.name) names.set(items[i].name, name);
+    c.name = name;
+    doc.shapes.push(c); // reserve the name
+  });
+  for (const c of fresh) {
+    if (c.parent) c.parent = ids.get(c.parent);
+    if (c.children) c.children = c.children.map((k) => ids.get(k)).filter(Boolean);
+    if (c.type === 'dim') for (const end of [c.a, c.b]) if (end.id) end.id = ids.get(end.id) ?? end.id;
+    for (const f of shapeFields(c)) f.set(renameMany(f.get(), names));
+    if (c.parent) continue;
+    const shift = (dict, d) => { for (const k in dict) if (ROLE[k]?.role !== 'size' && isNumeric(dict[k])) dict[k] = adjustExpr(dict[k], d); };
+    if (hasBox(c)) { shift(c.x, dx); shift(c.y, dy); }
+    if (isGuide(c) && isNumeric(c.pos)) c.pos = adjustExpr(c.pos, c.type === 'vguide' ? dx : dy);
+  }
+  return fresh.map((c) => c.id);
 }
 
 // Wrap free rectangles in a new stack, ordered by their position.

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse, print, renameIdent } from '../src/expr.js';
 import { simplify, splitBase } from '../src/simplify.js';
-import { reorder, moveLayer, Engine, setAxisMode, setAnchor, adjustExpr, deleteShapes, deleteVar, renameEntity, createShape, addChild, newDoc, addVar } from '../src/model.js';
+import { pasteShapes, reorder, moveLayer, Engine, setAxisMode, setAnchor, adjustExpr, deleteShapes, deleteVar, renameEntity, createShape, addChild, newDoc, addVar } from '../src/model.js';
 import { generate } from '../src/codegen.js';
 import { demoDoc } from '../src/examples.js';
 
@@ -274,4 +274,20 @@ test('layer order: a stack moves with its cells', () => {
   assert.ok(names().startsWith('screen,body,sidebar,main,content'));
   moveLayer(doc, 's_card', 's_screen', false);
   assert.ok(names().startsWith('card,screen,body'));
+});
+
+test('paste: copies refer to each other, not to the originals', () => {
+  const doc = demoDoc();
+  const pick = ['s_body', 's_side', 's_main', 's_card', 's_eq1'].map((id) => structuredClone(doc.shapes.find((s) => s.id === id)));
+  const ids = pasteShapes(doc, pick, 16, 16);
+  const e = new Engine(doc);
+  const [body, side, main, card, eq1] = ids.map((id) => e.byId.get(id));
+  assert.deepEqual([body.name, side.name, main.name, card.name], ['body1', 'sidebar1', 'main1', 'card1']);
+  assert.deepEqual(body.children, [side.id, main.id]);
+  assert.equal(main.parent, body.id);
+  assert.equal(eq1.lhs, 'card1.cx');
+  assert.equal(eq1.rhs, 'main1.cx');
+  assert.equal(body.x.x0, 'content.x0'); // outside references are kept
+  assert.equal(card.y.y0, '166'); // free numbers are offset
+  assert.equal(e.errors.size, 0);
 });

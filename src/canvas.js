@@ -3,8 +3,9 @@
 import { S, emit, checkpoint, dropCheckpoint, undo, redo, select, setTool } from './store.js';
 import {
   Engine, isBox, isGuide, hasBox, roleOf, AXES, createShape, addChild, setAnchor, canSet,
-  adjustExpr, deleteShapes, duplicateShapes, frWeight, isNumeric, canonAnchor, isHidden, isLocked, reorder,
+  adjustExpr, deleteShapes, duplicateShapes, frWeight, isNumeric, canonAnchor, isHidden, isLocked, reorder, pasteShapes,
 } from './model.js';
+import { openMenu, showTip, hideTip, MOD } from './ui.js';
 import { parse, print, fmtNum, neg, walk } from './expr.js';
 import { simplify, splitBase, cost } from './simplify.js';
 
@@ -42,7 +43,8 @@ export function initCanvas(el) {
   host.addEventListener('pointercancel', onUp);
   host.addEventListener('dblclick', onDblClick);
   host.addEventListener('wheel', onWheel, { passive: false });
-  host.addEventListener('contextmenu', (e) => e.preventDefault());
+  host.addEventListener('contextmenu', onContextMenu);
+  host.addEventListener('pointerleave', hideTip);
   window.addEventListener('keydown', onKey);
   window.addEventListener('keyup', (e) => { if (e.code === 'Space') { spaceDown = false; cursor(); } });
   new ResizeObserver(draw).observe(host);
@@ -453,13 +455,13 @@ export function eqShapes(c) {
 
 // Everything under a point, best candidate first: labels, guides, then
 // shapes from the front layer to the back, then container interiors.
-function hitList(p) {
+function hitList(p, withLocked = false) {
   const E = S.engine;
   const z = S.view.z;
   const t = 5 / z;
   const sp = { x: X(p.x), y: Y(p.y) };
   const top = [], mid = [], deep = [];
-  const usable = (s) => s && !isHidden(S.doc, s) && !isLocked(S.doc, s);
+  const usable = (s) => s && !isHidden(S.doc, s) && (withLocked || !isLocked(S.doc, s));
   for (const h of hits) {
     if ((h.kind !== 'dim' && h.kind !== 'eq') || !inRect(sp, h.rect, 1)) continue;
     const s = shapeOf(h.id);
@@ -743,9 +745,23 @@ export function applyDim(id, src) {
       return setAnchor(S.doc, tt, target.anchor, build(from, sign), 'size');
     });
   };
+  // Which end should move? One this dimension already drives, else one that
+  // is free (placed by plain numbers), else whatever is left. An end held by
+  // other formulas or constraints is the last resort; a locked one never moves.
+  const refsOf = (src) => { const out = []; try { walk(parse(src), (n) => { if (n.t === 'ref') out.push(n.obj); }); } catch { /* invalid */ } return out; };
+  const freedom = (target, other) => {
+    const t = target.id && shapeOf(target.id);
+    if (!t || isLocked(S.doc, t) || !canSet(S.doc, t, target.anchor)) return -1;
+    const pins = isGuide(t) ? [['pos', t.pos]] : t.parent || !hasBox(t) ? [] : Object.entries(t[d.axis]).filter(([k]) => roleOf(k).role !== 'size');
+    const otherName = other.id && shapeOf(other.id)?.name;
+    if (otherName && otherName !== t.name && pins.some(([, src]) => refsOf(src).includes(otherName))) return 3;
+    if (pins.some(([k]) => E.solution().overridden.has(`${t.id}:${k}`))) return 1;
+    return pins.length && pins.every(([, src]) => isNumeric(src)) ? 2 : 1;
+  };
   checkpoint();
   const fwd = vb >= va ? 1 : -1;
-  if (attempt(d.b, d.a, fwd) || attempt(d.a, d.b, -fwd)) { emit('doc'); return null; }
+  const order = [[d.b, d.a, fwd, freedom(d.b, d.a)], [d.a, d.b, -fwd, freedom(d.a, d.b)]].filter((o) => o[3] >= 0).sort((p, q) => q[3] - p[3]);
+  if (order.some(([target, from, sign]) => attempt(target, from, sign))) { emit('doc'); return null; }
   dropCheckpoint();
   return 'Neither end can be moved (locked, driven by a layout, or it would be circular)';
 }
@@ -789,7 +805,7 @@ function onDown(ev) {
   const p = toWorld(sp.x, sp.y);
   mouse = sp;
   try { host.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
-  if (ev.button === 1 || ev.button === 2 || spaceDown) {
+  if (ev.button === 1 || (spaceDown && ev.button === 0)) {
     gesture = { type: 'pan', sx: sp.x, sy: sp.y, vx: S.view.x, vy: S.view.y };
     cursor('grabbing');
     return;
@@ -872,6 +888,12 @@ function onMove(ev) {
       cursor(hnd ? CURSORS[`${hnd.hx},${hnd.hy}`] : lab ? 'text' : s ? 'move' : null);
       const id = s ? s.id : null;
       if (id !== hoverId) { hoverId = id; draw(); }
+      const badge = hits.find((h) => h.kind === 'eq' && inRect(sp, h.rect, 2));
+      const c = badge && shapeOf(badge.id);
+      if (c) {
+        const st = S.engine.solution().status.get(c.id);
+        showTip(`${c.lhs} = ${c.rhs}${st && st.state !== 'ok' ? ` · ${st.msg}` : ''}`, ev.clientX, ev.clientY);
+      } else hideTip();
     }
     return;
   }
@@ -1135,6 +1157,112 @@ export function arrange(how) {
   emit('doc');
 }
 
+// ---- clipboard ----------------------------------------------------------------
+
+const CLIP = 'laidout.clip.v1';
+let pastes = 0;
+
+export function copySelection() {
+  const E = S.engine;
+  const picked = new Set(S.sel);
+  for (const id of S.sel) for (const k of shapeOf(id)?.children || []) picked.add(k);
+  const items = [];
+  let bb = null;
+  for (const s of S.doc.shapes) {
+    if (!picked.has(s.id)) continue;
+    if (s.type === 'dim' && ![s.a, s.b].every((e) => !e.id || picked.has(e.id))) continue;
+    const c = structuredClone(s);
+    const b = E.box(s);
+    if (c.parent && !picked.has(c.parent)) {
+      // a cell copied without its stack becomes a free box of the same size
+      delete c.parent; delete c.basis; delete c.cross;
+      if (b) { c.x = { x0: nice(b.x0), w: nice(b.x1 - b.x0) }; c.y = { y0: nice(b.y0), h: nice(b.y1 - b.y0) }; }
+    }
+    if (b) bb = bb ? { x0: Math.min(bb.x0, b.x0), y0: Math.min(bb.y0, b.y0) } : { x0: b.x0, y0: b.y0 };
+    items.push(c);
+  }
+  if (!items.length) return false;
+  pastes = 0;
+  try { localStorage.setItem(CLIP, JSON.stringify({ items, bb })); } catch { /* storage unavailable */ }
+  return true;
+}
+
+const readClip = () => { try { return JSON.parse(localStorage.getItem(CLIP)); } catch { return null; } };
+export const canPaste = () => !!readClip()?.items?.length;
+
+// Paste next to the original, or with its top-left corner at a world point.
+export function pasteClip(at = null) {
+  const clip = readClip();
+  if (!clip?.items?.length) return;
+  pastes++;
+  const dx = at && clip.bb ? Math.round(at.x - clip.bb.x0) : 16 * pastes;
+  const dy = at && clip.bb ? Math.round(at.y - clip.bb.y0) : 16 * pastes;
+  checkpoint();
+  S.sel = new Set(pasteShapes(S.doc, clip.items, dx, dy).filter((id) => !S.doc.shapes.find((x) => x.id === id).parent));
+  emit('doc');
+}
+
+export function cutSelection() {
+  if (copySelection()) deleteSelection();
+}
+
+function menuFor(p) {
+  const items = [...S.sel].map(shapeOf).filter(Boolean);
+  const paste = { label: p ? 'Paste here' : 'Paste', key: `${MOD}V`, disabled: !canPaste(), run: () => pasteClip(p) };
+  if (!items.length) {
+    const locked = S.doc.shapes.filter((s) => s.locked), hidden = S.doc.shapes.filter((s) => s.hidden);
+    const clear = (list, key) => () => { checkpoint(); for (const s of list) delete s[key]; emit('doc'); };
+    return [
+      paste,
+      { label: 'Select all', key: `${MOD}A`, disabled: !S.doc.shapes.length, run: () => select(S.doc.shapes.filter((s) => !isLocked(S.doc, s) && !isHidden(S.doc, s)).map((s) => s.id)) },
+      null,
+      { label: 'Zoom to fit', key: `${MOD}0`, run: fitView },
+      { label: 'Zoom to 100%', run: () => zoomBy(1 / S.view.z) },
+      locked.length || hidden.length ? null : undefined,
+      locked.length ? { label: `Unlock all (${locked.length})`, run: clear(locked, 'locked') } : undefined,
+      hidden.length ? { label: `Show all hidden (${hidden.length})`, run: clear(hidden, 'hidden') } : undefined,
+    ].filter((x) => x !== undefined);
+  }
+  const one = items.length === 1 ? items[0] : null;
+  const allLocked = items.every((s) => s.locked), allHidden = items.every((s) => s.hidden);
+  const flip = (key, on) => () => { checkpoint(); for (const id of S.sel) { const s = shapeOf(id); if (on) s[key] = true; else delete s[key]; } emit('doc'); };
+  const copyable = items.some((s) => s.type !== 'eq' || items.length > 1);
+  return [
+    one?.type === 'dim' ? { label: 'Set distance…', run: () => editDim(one.id) } : undefined,
+    one?.type === 'dim' ? null : undefined,
+    { label: 'Copy', key: `${MOD}C`, disabled: !copyable, run: copySelection },
+    { label: 'Cut', key: `${MOD}X`, disabled: !copyable, run: cutSelection },
+    paste,
+    { label: 'Duplicate', key: `${MOD}D`, run: duplicateSelection },
+    null,
+    { label: 'Bring to front', key: '⇧]', run: () => arrange('front') },
+    { label: 'Bring forward', key: ']', run: () => arrange('forward') },
+    { label: 'Send backward', key: '[', run: () => arrange('backward') },
+    { label: 'Send to back', key: '⇧[', run: () => arrange('back') },
+    null,
+    { label: allLocked ? 'Unlock' : 'Lock in place', key: 'L', checked: allLocked, run: toggleLock },
+    { label: allHidden ? 'Show' : 'Hide', run: flip('hidden', !allHidden) },
+    null,
+    { label: 'Delete', key: '⌫', danger: true, run: deleteSelection },
+  ].filter((x) => x !== undefined);
+}
+
+// Open the menu for the current selection (also used by the layers list).
+export function openObjectMenu(x, y, worldPoint = null) {
+  openMenu(x, y, menuFor(worldPoint));
+}
+
+function onContextMenu(ev) {
+  ev.preventDefault();
+  if (ev.target === editor) return;
+  const sp = evPos(ev);
+  const p = toWorld(sp.x, sp.y);
+  const s = hitList(p, true)[0]; // locked things can still be right-clicked, to unlock them
+  if (s && !S.sel.has(s.id)) select([s.id]);
+  else if (!s && S.sel.size) select([]);
+  openObjectMenu(ev.clientX, ev.clientY, { x: Math.round(p.x), y: Math.round(p.y) });
+}
+
 export function duplicateSelection() {
   if (!S.sel.size) return;
   checkpoint();
@@ -1152,6 +1280,12 @@ function onKey(e) {
   if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
   if (mod && k === 'y') { e.preventDefault(); redo(); return; }
   if (mod && k === 'd') { e.preventDefault(); duplicateSelection(); return; }
+  if (mod && 'cxv'.includes(k) && k.length === 1) {
+    if (String(window.getSelection())) return; // let the browser copy selected text (e.g. formulas)
+    e.preventDefault();
+    if (k === 'c') copySelection(); else if (k === 'x') cutSelection(); else pasteClip();
+    return;
+  }
   if (mod && k === 'a') { e.preventDefault(); select(S.doc.shapes.map((s) => s.id)); return; }
   if (mod && (k === '=' || k === '+')) { e.preventDefault(); zoomBy(1.25); return; }
   if (mod && k === '-') { e.preventDefault(); zoomBy(0.8); return; }

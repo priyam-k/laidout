@@ -246,4 +246,20 @@ export function renameIdent(src, from, to) {
   return out + src.slice(last);
 }
 
+// Rename several identifiers at once (so a -> b and b -> c do not chain).
+export function renameMany(src, map) {
+  let toks;
+  try { toks = tokenize(src); } catch { return src; }
+  let out = '';
+  let last = 0;
+  toks.forEach((t, i) => {
+    const afterDot = i > 0 && toks[i - 1].k === 'op' && toks[i - 1].v === '.';
+    if (t.k === 'id' && !afterDot && map.has(t.v)) {
+      out += src.slice(last, t.s) + map.get(t.v);
+      last = t.e;
+    }
+  });
+  return out + src.slice(last);
+}
+
 export const isIdent = (s) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(s);
